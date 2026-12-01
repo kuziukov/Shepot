@@ -1,0 +1,42 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  macos:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+      - name: Validate scripts and plists
+        run: ./scripts/check.sh
+      - name: Swift self-tests
+        run: |
+          swift run -c debug --package-path swift Shepot --self-test all
+          swift run -c debug --package-path swift Shepot --self-test visual-style
+      - name: Build app bundle
+        run: ./scripts/build-app.sh "$RUNNER_TEMP/Shepot.app"
+      - name: Verify app bundle
+        run: |
+          test -x "$RUNNER_TEMP/Shepot.app/Contents/MacOS/Shepot"
+          codesign --verify --deep --strict "$RUNNER_TEMP/Shepot.app"
+      - name: Exercise installer and uninstaller
+        run: |
+          mkdir -p "$RUNNER_TEMP/release"
+          ditto -c -k --sequesterRsrc --keepParent \
+            "$RUNNER_TEMP/Shepot.app" "$RUNNER_TEMP/release/Shepot.zip"
+          checksum="$(shasum -a 256 "$RUNNER_TEMP/release/Shepot.zip" | awk '{print $1}')"
+          SHEPOT_RELEASE_URL="file://$RUNNER_TEMP/release/Shepot.zip" \
+          SHEPOT_RELEASE_SHA256="$checksum" \
+          SHEPOT_SKIP_MODEL_INSTALL=1 \
+          SHEPOT_NO_OPEN=1 \
+            ./install.sh
+          test -x /Applications/Shepot.app/Contents/MacOS/Shepot
+          codesign --verify --deep --strict /Applications/Shepot.app
+          ./uninstall.sh
+          test ! -e /Applications/Shepot.app
