@@ -67,6 +67,9 @@ struct AgentRuntimeState: Codable, Equatable {
     /// "version (build)" of the running agent; lets a freshly updated
     /// control panel notice an agent still running the previous build.
     var bundleVersion: String? = nil
+    /// false for an agent started by Xcode or by hand; launchd cannot
+    /// restart or stop such an agent, so the panel must not try.
+    var managedByLaunchd: Bool? = nil
 }
 
 enum AgentRuntimeStateStore {

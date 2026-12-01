@@ -179,7 +179,9 @@ private struct ServiceStatusRow: View {
                 }
             }
             Spacer(minLength: 8)
-            if model.agentRunning {
+            if model.agentRunsOutsideLaunchd {
+                EmptyView()
+            } else if model.agentRunning {
                 Button(model.t("Перезапустить", "Restart")) { model.restartService() }
                     .disabled(!model.canRestartService)
                 Button(model.t("Остановить", "Stop")) { model.confirmingStop = true }

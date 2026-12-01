@@ -176,6 +176,12 @@ final class ControlPanelModel {
             return (operationTitle(operation), operationDetail(operation), .blue)
         }
         if running, let state {
+            if agentRunsOutsideLaunchd, ["ready", "recording", "transcribing"].contains(state.status) {
+                return (t("Работает (запущено из Xcode)", "Running (started from Xcode)"),
+                        t("Эту службу останавливают и перезапускают кнопками Xcode.",
+                          "Stop and restart this service from Xcode."),
+                        .green)
+            }
             if ["ready", "recording", "transcribing"].contains(state.status) {
                 return (t("Работает", "Running"),
                         t("Фоновая служба готова к диктовке.", "The background service is ready for dictation."),
@@ -204,6 +210,12 @@ final class ControlPanelModel {
     }
 
     var canRestartService: Bool { serviceOperation == nil && agentState?.status != "starting" }
+
+    /// An agent run from Xcode is stopped from Xcode; the launchd controls
+    /// would act on /Applications/Shepot.app instead.
+    var agentRunsOutsideLaunchd: Bool {
+        agentRunning && agentState?.managedByLaunchd == false
+    }
 
     func startService() {
         settings.agentEnabled = true
