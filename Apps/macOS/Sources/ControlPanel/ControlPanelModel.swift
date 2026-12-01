@@ -202,8 +202,8 @@ final class ControlPanelModel {
         }
         if !appInstalled {
             return (t("Не установлено", "Not Installed"),
-                    t("Служба запускается только из /Applications/Shepot.app. Из исходников установите её командой scripts/install-local.sh.",
-                      "The service runs only from /Applications/Shepot.app. From source, install it with scripts/install-local.sh."),
+                    t("Перетащите Shepot в папку «Программы» и откройте его оттуда.",
+                      "Move Shepot to the Applications folder and open it from there."),
                     .secondary)
         }
         return (settings.agentEnabled ? t("Остановлена", "Stopped") : t("Выключена", "Off"),
