@@ -376,7 +376,10 @@ final class AudioCapture: @unchecked Sendable {
     private var converterInputFormat: AVAudioFormat?
     private var manuallyMixInputToMono = false
     private let lock = NSLock()
-    private let recordingStartQueue = DispatchQueue(label: "Shepot.AudioStart", qos: .userInitiated)
+    /// `.default`, not higher: creating, resetting and starting AVAudioEngine
+    /// blocks on CoreAudio's own default-QoS threads, and waiting on them from
+    /// a higher class is a priority inversion that does not make them faster.
+    private let recordingStartQueue = DispatchQueue(label: "Shepot.AudioStart", qos: .default)
     private let recordingStartGroup = DispatchGroup()
     #if DEBUG
     var recordingEngineStartForTesting: (@Sendable () throws -> Void)?
