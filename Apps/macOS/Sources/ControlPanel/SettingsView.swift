@@ -649,8 +649,8 @@ private struct AboutPane: View {
             }
 
             Section(model.t("Благодарности", "Acknowledgements")) {
-                Text(model.t("Основано на Parakey (Richard Courtman), лицензия MIT. Модель NVIDIA Parakeet TDT 0.6B v3 (CC BY 4.0) через FluidAudio. Обновления — Sparkle.",
-                             "Based on Parakey by Richard Courtman, MIT License. NVIDIA Parakeet TDT 0.6B v3 (CC BY 4.0) via FluidAudio. Updates by Sparkle."))
+                Text(model.t("Модель NVIDIA Parakeet TDT 0.6B v3 (CC BY 4.0) через FluidAudio. Обновления — Sparkle.",
+                             "NVIDIA Parakeet TDT 0.6B v3 (CC BY 4.0) via FluidAudio. Updates by Sparkle."))
                     .foregroundStyle(.secondary)
                 Link("github.com/kuziukov/shepot", destination: URL(string: "https://github.com/kuziukov/shepot")!)
             }

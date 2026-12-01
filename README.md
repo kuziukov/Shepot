@@ -204,8 +204,6 @@ Applications в Корзину. Чтобы удалить и фоновую сл
 
 ## Происхождение и лицензия
 
-Shepot основан на открытом проекте
-[Parakey](https://github.com/rcourtman/parakey) Richard Courtman. Исходный и
-изменённый код распространяется по лицензии MIT. См. [LICENSE](LICENSE) и
+Код распространяется по лицензии MIT, см. [LICENSE](LICENSE) и
 [NOTICE.md](NOTICE.md). Атрибуция модели находится в
 [MODEL_ATTRIBUTION.md](MODEL_ATTRIBUTION.md).
