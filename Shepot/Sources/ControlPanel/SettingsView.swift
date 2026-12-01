@@ -76,6 +76,20 @@ private struct GeneralPane: View {
         Form {
             Section(model.t("Служба диктовки", "Dictation Service")) {
                 ServiceStatusRow(model: model)
+                Toggle(isOn: $model.launchAtLogin) {
+                    SettingLabel(title: model.t("Открывать при входе", "Open at Login"),
+                                 detail: model.launchAtLoginDetail)
+                }
+                .disabled(!LoginItem.canChange)
+                if model.loginItemStatus == .requiresApproval {
+                    LabeledContent {
+                        Button(model.t("Открыть «Объекты входа»", "Open Login Items")) {
+                            model.openLoginItemsSettings()
+                        }
+                    } label: {
+                        EmptyView()
+                    }
+                }
             }
 
             Section {
@@ -89,7 +103,7 @@ private struct GeneralPane: View {
                             Button(model.permissionButtonTitle(permission)) {
                                 model.grantPermission(permission)
                             }
-                            .disabled(model.serviceOperation != nil)
+                            .disabled(model.resettingPermissions)
                         }
                     } label: {
                         SettingLabel(title: model.permissionTitle(permission),
@@ -137,12 +151,12 @@ private struct GeneralPane: View {
             }
         }
         .formStyle(.grouped)
-        .confirmationDialog(model.t("Остановить службу диктовки?", "Stop Dictation Service?"),
+        .confirmationDialog(model.t("Выйти из Shepot?", "Quit Shepot?"),
                             isPresented: $model.confirmingStop) {
-            Button(model.t("Остановить", "Stop Service"), role: .destructive) { model.stopService() }
+            Button(model.t("Выйти", "Quit"), role: .destructive) { model.stopService() }
         } message: {
-            Text(model.t("Хоткей перестанет работать, но история, модель и настройки сохранятся.",
-                         "The shortcut will stop, but history, model, and settings remain saved."))
+            Text(model.t("Диктовка перестанет работать и не запустится при входе, пока вы снова не откроете Shepot. История, модель и настройки сохранятся.",
+                         "Dictation stops and will not start at login until you open Shepot again. History, model, and settings remain saved."))
         }
         .confirmationDialog(model.t("Сбросить разрешения Shepot?", "Reset Shepot Permissions?"),
                             isPresented: $model.confirmingPermissionReset) {
@@ -182,12 +196,8 @@ private struct ServiceStatusRow: View {
             if model.agentRunning {
                 Button(model.t("Перезапустить", "Restart")) { model.restartService() }
                     .disabled(!model.canRestartService)
-                Button(model.t("Остановить", "Stop")) { model.confirmingStop = true }
-                    .disabled(model.serviceOperation != nil)
-            } else {
-                Button(model.t("Запустить", "Start")) { model.startService() }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(model.serviceOperation != nil || !model.appInstalled)
+                Button(model.t("Выйти", "Quit")) { model.confirmingStop = true }
+                    .disabled(model.resettingPermissions)
             }
         }
         .padding(.vertical, 4)
@@ -209,7 +219,7 @@ private struct ShortcutRow: View {
                 model.recordShortcut(kind)
             }
             .frame(minWidth: 160)
-            .disabled(model.serviceOperation != nil)
+            .disabled(model.resettingPermissions)
         } label: {
             SettingLabel(title: title, detail: detail)
         }

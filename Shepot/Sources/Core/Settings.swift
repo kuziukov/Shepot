@@ -86,7 +86,7 @@ final class Settings: @unchecked Sendable {
     private static let keyRemoveFinalPeriod = "remove_final_period_v1"
     private static let keyEnterDelayMilliseconds = "enter_delay_milliseconds_v1"
     private static let keyActiveRunMarker = "active_run_marker"
-    private static let keyAgentEnabled = "agent_enabled"
+    private static let keyLaunchAtLoginConfigured = "launch_at_login_configured"
 
     private let defaults: UserDefaults
 
@@ -261,12 +261,11 @@ final class Settings: @unchecked Sendable {
         set { defaults.set(newValue.rawValue, forKey: Self.keyTriggerMode) }
     }
 
-    var agentEnabled: Bool {
-        get {
-            if defaults.object(forKey: Self.keyAgentEnabled) == nil { return true }
-            return defaults.bool(forKey: Self.keyAgentEnabled)
-        }
-        set { defaults.set(newValue, forKey: Self.keyAgentEnabled) }
+    /// Set once Shepot has offered itself as a login item, so turning that
+    /// off in System Settings is not undone at the next launch.
+    var launchAtLoginConfigured: Bool {
+        get { defaults.bool(forKey: Self.keyLaunchAtLoginConfigured) }
+        set { defaults.set(newValue, forKey: Self.keyLaunchAtLoginConfigured) }
     }
 
     var pasteSuffix: PasteSuffix {

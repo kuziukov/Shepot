@@ -1,20 +1,34 @@
 import AppKit
 import Observation
+import ServiceManagement
 import SwiftUI
 
 // MARK: - Control panel model
 //
 // State and actions behind the settings window. Every setting is written to
-// `Settings` the moment it changes and the agent is told to reload — there is
-// no draft and no Save button. Combinations the agent cannot run (conflicting
-// shortcuts, a model that is not downloaded, an incomplete AI endpoint) are
-// rejected at the control instead.
+// `Settings` the moment it changes and the service is told to reload — there
+// is no draft and no Save button. Combinations the service cannot run
+// (conflicting shortcuts, a model that is not downloaded, an incomplete AI
+// endpoint) are rejected at the control instead.
 
-enum ControlPanelServiceOperation: String, Sendable {
-    case starting
-    case restarting
-    case stopping
+/// The dictation service the window controls; it runs in the same process.
+@MainActor
+protocol DictationServiceControl: AnyObject {
+    var runtimeState: AgentRuntimeState { get }
+    func settingsDidChange()
+    func beginShortcutCapture()
+    func endShortcutCapture()
+    func checkForUpdates()
+    func setAutomaticUpdateChecks(_ enabled: Bool)
+    func restartDictation()
+    func quit()
+    func setLaunchAtLogin(_ enabled: Bool) throws
+    /// Starts a fresh process; TCC answers are cached per process.
+    func relaunch() throws
 }
+
+/// Survives the relaunch after a permission reset so the new process can say how it went.
+private let PERMISSION_RESET_RESULT_KEY = "permission_reset_result"
 
 enum ControlPanelShortcutKind: Int, CaseIterable, Identifiable {
     case dictation = 0
@@ -59,7 +73,7 @@ func hotkeyIsModifierPrefix(_ prefix: HotkeyChoice,
     return shortcut.requiredModifiers.contains(prefixMask)
 }
 
-/// Sparkle's own preference key; the agent's updater reads and writes it.
+/// Sparkle's own preference key; the service's updater reads and writes it.
 private let SPARKLE_AUTOMATIC_CHECKS_KEY = "SUEnableAutomaticChecks"
 
 @MainActor
@@ -68,10 +82,10 @@ final class ControlPanelModel {
     @ObservationIgnored let settings: Settings
     @ObservationIgnored let downloads: LocalModelDownloads
     @ObservationIgnored weak var window: NSWindow?
-    /// Self-tests turn this off so they never reconfigure a running agent.
-    @ObservationIgnored var notifiesAgent = true
+    /// nil in self-tests, so they never reconfigure a running service.
+    @ObservationIgnored weak var service: DictationServiceControl?
     @ObservationIgnored private var hotkeyRecorder: HotkeyRecorderController?
-    @ObservationIgnored private var agentNotification: Task<Void, Never>?
+    @ObservationIgnored private var pendingSettingsChange: Task<Void, Never>?
 
     var selectedPane: SettingsPane = .general
     var alert: PanelAlert?
@@ -85,7 +99,7 @@ final class ControlPanelModel {
     private(set) var downloadsRevision = 0
     private(set) var agentState: AgentRuntimeState?
     private(set) var agentRunning = false
-    private(set) var appInstalled = true
+    private(set) var loginItemStatus: SMAppService.Status = .notRegistered
     private(set) var granted: [Permission: Bool] = [:]
     private(set) var inputDevices: [AudioInputDevice] = []
     private(set) var hasAIKey = false
@@ -93,12 +107,13 @@ final class ControlPanelModel {
     private(set) var exportingDiagnostics = false
     private(set) var recordingShortcut: ControlPanelShortcutKind?
     private(set) var permissionClickCount: [Permission: Int] = [:]
-    var serviceOperation: ControlPanelServiceOperation?
     var resettingPermissions = false
 
-    init(settings: Settings = .shared, downloads: LocalModelDownloads = LocalModelDownloads()) {
+    init(settings: Settings = .shared, downloads: LocalModelDownloads = LocalModelDownloads(),
+         service: DictationServiceControl? = nil) {
         self.settings = settings
         self.downloads = downloads
+        self.service = service
         downloads.onChange = { [weak self] in self?.downloadsRevision += 1 }
         refresh()
     }
@@ -116,19 +131,22 @@ final class ControlPanelModel {
 
     // MARK: Refresh
 
-    /// Polled by the app delegate; assigns only on change so SwiftUI does not
-    /// re-render the whole window every tick.
+    /// Polled while the window is open; assigns only on change so SwiftUI
+    /// does not re-render the whole window every tick.
     func refresh() {
-        let state = AgentRuntimeStateStore.read()
+        let state = service?.runtimeState
         if state != agentState { agentState = state }
-        let running = ShepotAgentService.isAgentRunning()
+        let running = service != nil
         if running != agentRunning { agentRunning = running }
-        let installed = ShepotAgentService.isInstalled
-        if installed != appInstalled { appInstalled = installed }
+        let loginItem = LoginItem.status
+        if loginItem != loginItemStatus { loginItemStatus = loginItem }
         let permissions = Dictionary(uniqueKeysWithValues: Permission.allCases.map { ($0, Permissions.isGranted($0)) })
         if permissions != granted {
             granted = permissions
             permissionClickCount = permissionClickCount.filter { permissions[$0.key] != true }
+            if !permissions.values.contains(false) {
+                UserDefaults.standard.removeObject(forKey: PERMISSION_RESET_RESULT_KEY)
+            }
         }
         let devices = availableAudioInputDevices()
         if devices != inputDevices { inputDevices = devices }
@@ -139,27 +157,21 @@ final class ControlPanelModel {
     private func settingsDidChange() {
         settingsRevision += 1
         _ = settings.refreshFromDisk()
-        // Color pickers fire continuously while dragging; the agent reloads once.
-        agentNotification?.cancel()
-        agentNotification = Task { [weak self] in
+        // Color pickers fire continuously while dragging; the service reloads once.
+        pendingSettingsChange?.cancel()
+        pendingSettingsChange = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(200))
             guard !Task.isCancelled else { return }
-            self?.flushAgentNotification()
+            self?.flushSettingsChange()
         }
     }
 
-    /// Also called on quit so a change made just before closing still reaches the agent.
-    func flushAgentNotification() {
-        guard agentNotification != nil else { return }
-        agentNotification?.cancel()
-        agentNotification = nil
-        postToAgent(SETTINGS_CHANGED_NOTIFICATION)
-    }
-
-    private func postToAgent(_ name: Notification.Name, userInfo: [AnyHashable: Any]? = nil) {
-        guard notifiesAgent else { return }
-        DistributedNotificationCenter.default().postNotificationName(
-            name, object: nil, userInfo: userInfo, deliverImmediately: true)
+    /// Also called when the window closes so the last change is not left pending.
+    func flushSettingsChange() {
+        guard pendingSettingsChange != nil else { return }
+        pendingSettingsChange?.cancel()
+        pendingSettingsChange = nil
+        service?.settingsDidChange()
     }
 
     var dictationInProgress: Bool {
@@ -169,125 +181,74 @@ final class ControlPanelModel {
     // MARK: Service
 
     var servicePresentation: (status: String, detail: String, color: Color) {
-        let running = agentRunning
-        let state = agentState
-        if let operation = serviceOperation {
-            if operation != .stopping, running, let state,
-               state.status == "starting", state.modelDownloadPhase != nil {
-                return (localizedStartupStatus(state), localizedServiceDetail(state), statusColor(state.status))
-            }
-            return (operationTitle(operation), operationDetail(operation), .blue)
-        }
-        if running, let state {
-            if agentRunsOutsideLaunchd, ["ready", "recording", "transcribing"].contains(state.status) {
-                return (t("Работает (запущено из Xcode)", "Running (started from Xcode)"),
-                        t("Отладочная сборка. «Перезапустить» вернёт установленную версию из Applications.",
-                          "Debug build. Restart switches back to the installed version in Applications."),
-                        .green)
-            }
-            if ["ready", "recording", "transcribing"].contains(state.status) {
-                return (t("Работает", "Running"),
-                        t("Фоновая служба готова к диктовке.", "The background service is ready for dictation."),
-                        .green)
-            }
-            if state.status == "starting" {
-                return (localizedStartupStatus(state), localizedServiceDetail(state), statusColor(state.status))
-            }
-            return (displayStatus(state.status), localizedServiceDetail(state), statusColor(state.status))
-        }
-        if running {
+        guard let state = agentState else {
             return (t("Запускается", "Starting"),
-                    t("Фоновый процесс запущен и готовит модель.", "The background process is preparing the model."),
+                    t("Служба готовит модель.", "The service is preparing the model."),
                     .orange)
         }
-        if !appInstalled {
-            return (t("Не установлено", "Not Installed"),
-                    t("Перетащите Shepot в папку «Программы» и откройте его оттуда.",
-                      "Move Shepot to the Applications folder and open it from there."),
-                    .secondary)
+        if ["ready", "recording", "transcribing"].contains(state.status) {
+            return (t("Работает", "Running"),
+                    t("Служба готова к диктовке.", "The service is ready for dictation."),
+                    .green)
         }
-        return (settings.agentEnabled ? t("Остановлена", "Stopped") : t("Выключена", "Off"),
-                t("Хоткей не работает, пока служба не запущена.",
-                  "The shortcut is unavailable until the service starts."),
-                settings.agentEnabled ? .red : .secondary)
+        if state.status == "starting" {
+            return (localizedStartupStatus(state), localizedServiceDetail(state), statusColor(state.status))
+        }
+        return (displayStatus(state.status), localizedServiceDetail(state), statusColor(state.status))
     }
 
-    /// nil = indeterminate; only meaningful while the agent is starting.
+    /// nil = indeterminate; only meaningful while the service is starting.
     var serviceProgress: Double?? {
-        guard agentRunning, agentState?.status == "starting" else { return nil }
+        guard agentState?.status == "starting" else { return nil }
         return .some(agentState?.downloadProgressFraction)
     }
 
-    var canRestartService: Bool { serviceOperation == nil && agentState?.status != "starting" }
-
-    /// An agent run from Xcode is not a launchd job: Stop terminates it by
-    /// pid, and Restart starts /Applications/Shepot.app in its place.
-    var agentRunsOutsideLaunchd: Bool {
-        agentRunning && agentState?.managedByLaunchd == false
+    var canRestartService: Bool {
+        agentRunning && !resettingPermissions && !dictationInProgress && agentState?.status != "starting"
     }
 
-    func startService() {
-        settings.agentEnabled = true
-        _ = settings.refreshFromDisk()
-        beginServiceOperation(.starting)
-    }
-
+    /// Reloads the model, microphone and shortcut in this process.
     func restartService() {
         guard canRestartService else { return }
-        settings.agentEnabled = true
-        _ = settings.refreshFromDisk()
-        beginServiceOperation(.restarting)
+        service?.restartDictation()
+        refresh()
     }
 
     func stopService() {
-        settings.agentEnabled = false
-        _ = settings.refreshFromDisk()
-        beginServiceOperation(.stopping)
+        flushSettingsChange()
+        service?.quit()
     }
 
-    func beginServiceOperation(_ operation: ControlPanelServiceOperation) {
-        guard serviceOperation == nil else { return }
-        serviceOperation = operation
-        let startedAt = Date().timeIntervalSince1970
-        Task { [weak self] in
-            let failure = await Task.detached(priority: .userInitiated) { () -> String? in
-                do {
-                    switch operation {
-                    case .starting: try ShepotAgentService.installAndStart()
-                    case .restarting: try ShepotAgentService.restart()
-                    case .stopping: ShepotAgentService.stop()
-                    }
-                    return nil
-                } catch {
-                    return error.localizedDescription
-                }
-            }.value
-            guard let self else { return }
-            if failure == nil {
-                await self.waitForServiceResult(operation: operation, startedAt: startedAt)
+    // MARK: Launch at login
+
+    var launchAtLogin: Bool {
+        get { loginItemStatus == .enabled || loginItemStatus == .requiresApproval }
+        set {
+            do {
+                try service?.setLaunchAtLogin(newValue)
+            } catch {
+                alert = PanelAlert(title: t("Не удалось изменить автозапуск", "Could Not Change Launch at Login"),
+                                   message: error.localizedDescription)
             }
-            self.serviceOperation = nil
-            self.refresh()
-            if let failure {
-                self.alert = PanelAlert(title: self.t("Не удалось изменить состояние службы",
-                                                      "Service operation failed"),
-                                        message: failure)
-            }
+            refresh()
         }
     }
 
-    private func waitForServiceResult(operation: ControlPanelServiceOperation,
-                                      startedAt: TimeInterval) async {
-        for _ in 0..<80 {
-            let state = AgentRuntimeStateStore.read()
-            if operation == .stopping {
-                if state?.status == "stopped" { return }
-            } else if let state, state.updatedAt >= startedAt,
-                      ["ready", "error", "needs_permissions"].contains(state.status) {
-                return
-            }
-            try? await Task.sleep(nanoseconds: 250_000_000)
+    var launchAtLoginDetail: String {
+        if !LoginItem.canChange {
+            return t("Недоступно в отладочной сборке: она не должна попасть в «Объекты входа».",
+                     "Unavailable in debug builds, which must not end up in Login Items.")
         }
+        if loginItemStatus == .requiresApproval {
+            return t("Разрешите Shepot в Системных настройках → Основные → Объекты входа.",
+                     "Allow Shepot in System Settings → General → Login Items.")
+        }
+        return t("Shepot запускается в строке меню без окна. То же можно изменить в Системных настройках → Основные → Объекты входа.",
+                 "Shepot starts in the menu bar without its window. You can also change this in System Settings → General → Login Items.")
+    }
+
+    func openLoginItemsSettings() {
+        LoginItem.openSystemSettings()
     }
 
     // MARK: Permissions
@@ -312,11 +273,11 @@ final class ControlPanelModel {
     }
 
     var canResetPermissions: Bool {
-        serviceOperation == nil && !resettingPermissions && !downloads.isRunning && !dictationInProgress
+        !resettingPermissions && !downloads.isRunning && !dictationInProgress
     }
 
     /// Explicit, confirmed user action only: revokes TCC grants, then relaunches
-    /// the installed app because TCC state is cached per process.
+    /// Shepot because TCC state is cached per process.
     func resetPermissions() {
         guard canResetPermissions, !dictationInProgress else {
             alert = PanelAlert(title: t("Сначала завершите диктовку", "Finish Dictation First"),
@@ -325,37 +286,28 @@ final class ControlPanelModel {
             return
         }
         resettingPermissions = true
-        serviceOperation = .restarting
+        flushSettingsChange()
         Task { [weak self] in
             let failures = await Task.detached(priority: .userInitiated) {
-                ShepotAgentService.stop()
-                return Permissions.resetAll()
+                Permissions.resetAll()
             }.value
             guard let self else { return }
             self.permissionClickCount = [:]
-            let relaunch = Process()
-            relaunch.executableURL = URL(fileURLWithPath: "/bin/sh")
-            relaunch.arguments = ["-c", """
-                count=0
-                while kill -0 "$1" 2>/dev/null; do
-                    count=$((count + 1))
-                    [ "$count" -lt 100 ] || exit 1
-                    sleep 0.1
-                done
-                exec /usr/bin/open -a "$2" --args --permissions-reset-result "$3"
-                """, "permission-recovery", String(getpid()), INSTALLED_APP_BUNDLE_PATH,
-                failures.isEmpty ? "ok" : failures.joined(separator: ", ")]
+            UserDefaults.standard.set(failures.isEmpty ? "ok" : failures.joined(separator: ", "),
+                                      forKey: PERMISSION_RESET_RESULT_KEY)
+            guard let service = self.service else {
+                self.resettingPermissions = false
+                return
+            }
+            // Cleared first: while it is set, Shepot refuses to quit.
+            self.resettingPermissions = false
             do {
-                try relaunch.run()
-                self.resettingPermissions = false
-                NSApp.terminate(nil)
+                try service.relaunch()
             } catch {
-                self.resettingPermissions = false
-                self.serviceOperation = nil
                 self.alert = PanelAlert(
                     title: self.t("Перезапустите Shepot", "Restart Shepot"),
-                    message: self.t("Сброс завершён, но панель не удалось перезапустить: \(error.localizedDescription). Не сброшены: \(failures.joined(separator: ", ")).",
-                                    "Reset finished, but the panel could not restart: \(error.localizedDescription). Failed resets: \(failures.joined(separator: ", ")).")
+                    message: self.t("Разрешения сброшены, но Shepot не удалось перезапустить: \(error.localizedDescription). Выйдите и откройте его снова.",
+                                    "Permissions were reset, but Shepot could not restart: \(error.localizedDescription). Quit and open it again.")
                 )
             }
         }
@@ -363,9 +315,7 @@ final class ControlPanelModel {
 
     var permissionResetNotice: String? {
         guard !missingPermissions.isEmpty,
-              let index = CommandLine.arguments.firstIndex(of: "--permissions-reset-result"),
-              CommandLine.arguments.indices.contains(index + 1) else { return nil }
-        let result = CommandLine.arguments[index + 1]
+              let result = UserDefaults.standard.string(forKey: PERMISSION_RESET_RESULT_KEY) else { return nil }
         return result == "ok"
             ? t("Разрешения сброшены. Выдайте доступ заново.", "Permissions reset. Grant access again.")
             : t("Сброс выполнен не полностью: \(result).", "Reset incomplete: \(result).")
@@ -398,16 +348,15 @@ final class ControlPanelModel {
                 ?? (Bundle.main.object(forInfoDictionaryKey: SPARKLE_AUTOMATIC_CHECKS_KEY) as? Bool ?? false)
         }
         set {
-            // Written here so a stopped agent picks it up at launch; the
-            // notification lets a running agent reschedule Sparkle now.
+            // Written here as well so self-tests without a service still persist it.
             UserDefaults.standard.set(newValue, forKey: SPARKLE_AUTOMATIC_CHECKS_KEY)
             settingsRevision += 1
-            postToAgent(AUTOMATIC_UPDATE_CHECKS_NOTIFICATION, userInfo: ["enabled": newValue])
+            service?.setAutomaticUpdateChecks(newValue)
         }
     }
 
     func checkForUpdates() {
-        postToAgent(CHECK_FOR_UPDATES_NOTIFICATION)
+        service?.checkForUpdates()
     }
 
     // MARK: Dictation settings
@@ -521,7 +470,7 @@ final class ControlPanelModel {
     // MARK: Shortcut recording
 
     func recordShortcut(_ kind: ControlPanelShortcutKind) {
-        guard serviceOperation == nil else { return }
+        guard !resettingPermissions else { return }
         if let hotkeyRecorder {
             hotkeyRecorder.present(relativeTo: window)
             return
@@ -538,8 +487,8 @@ final class ControlPanelModel {
                                           "Wait for the Running status, then try changing the shortcut again."))
             return
         }
-        // The agent pauses its own hotkey tap while the recorder listens.
-        postToAgent(HOTKEY_CAPTURE_BEGIN_NOTIFICATION)
+        // The service pauses its own hotkey tap while the recorder listens.
+        service?.beginShortcutCapture()
         let title: String
         switch kind {
         case .dictation: title = t("Новое сочетание для диктовки", "New Dictation Shortcut")
@@ -549,7 +498,7 @@ final class ControlPanelModel {
         recordingShortcut = kind
         let recorder = HotkeyRecorderController(language: language, titleOverride: title) { [weak self] selected in
             guard let self else { return }
-            self.postToAgent(HOTKEY_CAPTURE_END_NOTIFICATION)
+            self.service?.endShortcutCapture()
             self.hotkeyRecorder = nil
             self.recordingShortcut = nil
             guard let selected else { return }
@@ -1116,41 +1065,24 @@ final class ControlPanelModel {
         }
     }
 
-    private func operationTitle(_ operation: ControlPanelServiceOperation) -> String {
-        switch operation {
-        case .starting: return t("Запускаю службу диктовки", "Starting dictation service")
-        case .restarting: return t("Перезапускаю фоновую службу", "Restarting background service")
-        case .stopping: return t("Останавливаю фоновую службу", "Stopping background service")
-        }
-    }
-
-    private func operationDetail(_ operation: ControlPanelServiceOperation) -> String {
-        switch operation {
-        case .starting:
-            return t("Подключаю глобальный хоткей и локальную модель. Обычно 1–3 секунды; при первой загрузке дольше.",
-                     "Enabling the global shortcut and local model. Usually 1–3 seconds; the first download takes longer.")
-        case .restarting:
-            return t("Диктовка временно недоступна, пока запускается новый процесс службы.",
-                     "Dictation is temporarily unavailable while the new service process starts.")
-        case .stopping:
-            return t("Хоткей перестанет работать, но настройки и история сохранятся.",
-                     "The shortcut will stop; settings and history remain saved.")
-        }
-    }
-
     private func localizedStartupStatus(_ state: AgentRuntimeState) -> String {
         switch state.modelDownloadPhase {
         case "checking", "listing": return t("Проверяю модель", "Checking model")
         case "downloading":
             return (state.modelDownloadTotalBytes ?? 0) > 0
                 ? t("Скачиваю модель", "Downloading model")
-                : t("Загружаю локальную модель", "Loading local model")
+                : t("Открываю модель", "Opening model")
         case "preparing": return t("Готовлю Neural Engine", "Preparing Neural Engine")
         case "recovering": return t("Восстанавливаю диктовку", "Recovering dictation")
         case "audio": return t("Подключаю микрофон", "Starting microphone")
         case "finishing": return t("Почти готово", "Almost ready")
         default: return t("Запускаю службу", "Starting service")
         }
+    }
+
+    private var cachedModelDetail: String {
+        t("Модель уже на этом Mac, ничего не скачивается.",
+          "The model is already on this Mac; nothing is downloading.")
     }
 
     private func localizedServiceDetail(_ state: AgentRuntimeState) -> String {
@@ -1173,8 +1105,10 @@ final class ControlPanelModel {
                               "Checking model file availability and integrity…")
                 return stalled ? "\(title)\n\(networkHint(stalled: true))" : title
             case "downloading":
-                guard let downloaded = state.modelDownloadedBytes, let total = state.modelDownloadTotalBytes else {
-                    return t("Загружаю языковую модель…", "Loading speech model…")
+                // FluidAudio reports reading cached files as a download with nothing to fetch.
+                guard let downloaded = state.modelDownloadedBytes, let total = state.modelDownloadTotalBytes,
+                      total > 0 else {
+                    return cachedModelDetail
                 }
                 var parts = [t("Скачано \(byteCount(downloaded)) из \(byteCount(total))",
                                "Downloaded \(byteCount(downloaded)) of \(byteCount(total))")]
@@ -1207,11 +1141,10 @@ final class ControlPanelModel {
                 return t("Все компоненты готовы. Завершаю запуск…", "All components are ready. Finishing startup…")
             default:
                 if state.detail.hasPrefix("Loading cached speech model") {
-                    return t("Модель уже на Mac. Загружаю её с диска — ничего не скачивается.",
-                             "The model is already on this Mac. Loading it from disk; nothing is downloading.")
+                    return cachedModelDetail
                 }
                 if state.detail.hasPrefix("Loading speech model") {
-                    return t("Загружаю языковую модель…", "Loading speech model…")
+                    return t("Открываю языковую модель…", "Opening the speech model…")
                 }
                 return t("Запускаю службу диктовки…", "Starting dictation service…")
             }

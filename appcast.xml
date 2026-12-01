@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  Sparkle update feed for Shepot (SUFeedURL in Apps/macOS/Info.plist).
+  Sparkle update feed for Shepot (SUFeedURL in Shepot/Info.plist).
   Items are added by the release process with Sparkle's generate_appcast,
   which signs each archive with the EdDSA key from the publisher's Keychain.
 -->

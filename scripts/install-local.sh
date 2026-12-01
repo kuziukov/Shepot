@@ -4,7 +4,7 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 APP_PATH="/Applications/Shepot.app"
-AGENT_LABEL="com.kuziukov.shepot.agent"
+LEGACY_AGENT_LABEL="com.kuziukov.shepot.agent"
 WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/shepot-local-install.XXXXXX")"
 STAGED_APP="$WORK_DIR/Shepot.app"
 INCOMING="/Applications/.Shepot.incoming.$$"
@@ -50,9 +50,14 @@ if [[ -d "$APP_PATH" ]]; then
     }
 fi
 
-uid="$(id -u)"
-launchctl bootout "gui/$uid/$AGENT_LABEL" >/dev/null 2>&1 || true
-pkill -f '/Applications/Shepot.app/Contents/MacOS/Shepot' >/dev/null 2>&1 || true
+# Builds before the login item ran from a KeepAlive LaunchAgent, which would
+# restart the old binary mid-replacement.
+launchctl bootout "gui/$(id -u)/$LEGACY_AGENT_LABEL" >/dev/null 2>&1 || true
+was_running=0
+if pgrep -f "$APP_PATH/Contents/MacOS/Shepot" >/dev/null 2>&1; then
+    was_running=1
+    pkill -f "$APP_PATH/Contents/MacOS/Shepot" >/dev/null 2>&1 || true
+fi
 
 ditto "$STAGED_APP" "$INCOMING"
 codesign --verify --deep --strict "$INCOMING"
@@ -68,7 +73,10 @@ if ! mv "$INCOMING" "$APP_PATH"; then
 fi
 rm -rf "$BACKUP"
 
-launchctl bootstrap "gui/$uid" "$HOME/Library/LaunchAgents/$AGENT_LABEL.plist" >/dev/null 2>&1 || true
-launchctl kickstart -k "gui/$uid/$AGENT_LABEL"
-
-printf 'Shepot: installed one signed app at %s and restarted the background agent.\n' "$APP_PATH"
+if [[ "$was_running" == 1 ]]; then
+    # Hidden, without the settings window, as at login.
+    open -g "$APP_PATH" --args --background
+    printf 'Shepot: installed one signed app at %s and restarted it.\n' "$APP_PATH"
+else
+    printf 'Shepot: installed one signed app at %s; open it to start dictation.\n' "$APP_PATH"
+fi

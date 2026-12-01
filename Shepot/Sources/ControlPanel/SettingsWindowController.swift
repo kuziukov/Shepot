@@ -1,94 +1,52 @@
 import AppKit
 import SwiftUI
 
-// MARK: - Control panel app
+// MARK: - Settings window
 //
-// Launching Shepot.app without `--agent` opens this process: one SwiftUI
-// settings window (SettingsView) over ControlPanelModel. The delegate owns
-// only the lifecycle, the window, the main menu and the status polling.
+// The dictation service (ShepotApp) owns one of these: a SwiftUI settings
+// window (SettingsView) over ControlPanelModel, plus the main menu it needs.
+// While the window is open Shepot shows in the Dock; closing it returns
+// Shepot to the menu bar.
 
 @MainActor
-final class ShepotControlPanelApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
+final class SettingsWindowController: NSObject, NSWindowDelegate {
     let model: ControlPanelModel
-    private var window: NSWindow?
+    var window: NSWindow?
     private var refreshTimer: Timer?
+    private(set) var isShowing = false
+    /// Lets the owner switch the activation policy when the window opens or closes.
+    var onVisibilityChange: (() -> Void)?
 
-    init(downloads: LocalModelDownloads = LocalModelDownloads(), settings: Settings = .shared) {
-        model = ControlPanelModel(settings: settings, downloads: downloads)
+    init(downloads: LocalModelDownloads = LocalModelDownloads(), settings: Settings = .shared,
+         service: DictationServiceControl? = nil) {
+        model = ControlPanelModel(settings: settings, downloads: downloads, service: service)
         super.init()
     }
 
-    func applicationDidFinishLaunching(_ notification: Notification) {
-        guard claimPanel() else {
-            _ = ShepotControlPanelRegistry.activateExistingPanelIfPresent()
-            NSApp.terminate(nil)
-            return
-        }
-        NSApp.setActivationPolicy(.regular)
-        NSApp.mainMenu = makeMainMenu()
-        showWindow()
-        startRefreshTimer()
-        if model.settings.agentEnabled, ShepotAgentService.isInstalled,
-           !ShepotAgentService.isAgentLoadedOrRunning() {
-            model.beginServiceOperation(.starting)
-        } else if model.settings.agentEnabled, agentRunsPreviousBuild() {
-            // Sparkle relaunches this panel after replacing the bundle, but
-            // launchd may already have restarted the agent from the old one.
-            log("control panel restarting agent built as \(AgentRuntimeStateStore.read()?.bundleVersion ?? "?")")
-            model.beginServiceOperation(.restarting)
-        }
-    }
+    /// A permission reset relaunches Shepot itself; quitting midway would lose the result.
+    var blocksTermination: Bool { model.resettingPermissions }
 
-    /// A build run from Xcode closes an open installed window and takes its
-    /// place; otherwise Run would only bring the installed window forward.
-    private func claimPanel() -> Bool {
-        if ShepotControlPanelRegistry.claimCurrentPanel() { return true }
-        guard Bundle.main.bundlePath != INSTALLED_APP_BUNDLE_PATH,
-              ShepotControlPanelRegistry.terminateExistingPanelIfPresent() else { return false }
-        for _ in 0..<20 {
-            Thread.sleep(forTimeInterval: 0.1)
-            if ShepotControlPanelRegistry.claimCurrentPanel() { return true }
-        }
-        return false
-    }
-
-    private func agentRunsPreviousBuild() -> Bool {
-        guard Bundle.main.bundlePath == INSTALLED_APP_BUNDLE_PATH,
-              ShepotAgentService.isAgentRunning(),
-              let running = AgentRuntimeStateStore.read()?.bundleVersion else { return false }
-        return running != currentBundleVersionLabel()
-    }
-
-    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        showWindow()
-        return true
-    }
-
-    /// A running model download keeps the process alive after the window closes.
-    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
-        !model.downloads.isRunning
-    }
-
-    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        model.resettingPermissions ? .terminateCancel : .terminateNow
-    }
-
-    func applicationWillTerminate(_ notification: Notification) {
-        model.flushAgentNotification()
+    func prepareForTermination() {
+        model.flushSettingsChange()
         model.downloads.cancel()
         model.cancelShortcutRecording()
-        refreshTimer?.invalidate()
-        refreshTimer = nil
-        ShepotControlPanelRegistry.clearCurrentPanel()
+        stopRefreshTimer()
     }
 
-    func windowWillClose(_ notification: Notification) {
-        guard (notification.object as? NSWindow) === window else { return }
-        model.cancelShortcutRecording()
-        if !model.downloads.isRunning { NSApp.terminate(nil) }
+    /// Updates the window right away instead of on the next poll.
+    func refresh() {
+        guard isShowing else { return }
+        model.refresh()
     }
 
-    private func showWindow() {
+    func show(pane: SettingsPane? = nil) {
+        if let pane { model.selectedPane = pane }
+        isShowing = true
+        NSApp.setActivationPolicy(.regular)
+        if NSApp.mainMenu == nil { NSApp.mainMenu = makeMainMenu() }
+        model.refresh()
+        startRefreshTimer()
+        onVisibilityChange?()
         if let window {
             window.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
@@ -112,12 +70,27 @@ final class ShepotControlPanelApp: NSObject, NSApplicationDelegate, NSWindowDele
         NSApp.activate(ignoringOtherApps: true)
     }
 
+    /// A running model download continues after the window closes.
+    func windowWillClose(_ notification: Notification) {
+        guard (notification.object as? NSWindow) === window else { return }
+        model.cancelShortcutRecording()
+        model.flushSettingsChange()
+        stopRefreshTimer()
+        isShowing = false
+        onVisibilityChange?()
+    }
+
     private func startRefreshTimer() {
-        refreshTimer?.invalidate()
+        guard refreshTimer == nil else { return }
         refreshTimer = Timer.scheduledTimer(withTimeInterval: 0.75, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.model.refresh() }
         }
         refreshTimer?.tolerance = 0.15
+    }
+
+    private func stopRefreshTimer() {
+        refreshTimer?.invalidate()
+        refreshTimer = nil
     }
 
     // MARK: Main menu
@@ -141,8 +114,9 @@ final class ShepotControlPanelApp: NSObject, NSApplicationDelegate, NSWindowDele
         app.addItem(withTitle: t("Показать все", "Show All"),
                     action: #selector(NSApplication.unhideAllApplications(_:)), keyEquivalent: "")
         app.addItem(.separator())
-        app.addItem(withTitle: t("Закрыть Shepot", "Quit Shepot"),
-                    action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        // Quitting stops dictation too, so it asks first, like the button in General.
+        app.addItem(withTitle: t("Выйти из Shepot", "Quit Shepot"),
+                    action: #selector(confirmQuit(_:)), keyEquivalent: "q").target = self
 
         // Text fields (AI endpoint, key, corrections) need the standard editing shortcuts.
         let edit = NSMenu(title: t("Правка", "Edit"))
@@ -171,26 +145,29 @@ final class ShepotControlPanelApp: NSObject, NSApplicationDelegate, NSWindowDele
     }
 
     @objc private func showSettings(_ sender: Any?) {
-        showWindow()
+        show()
     }
 
     @objc private func showAbout(_ sender: Any?) {
-        model.selectedPane = .about
-        showWindow()
+        show(pane: .about)
+    }
+
+    @objc private func confirmQuit(_ sender: Any?) {
+        show(pane: .general)
+        model.confirmingStop = true
     }
 }
 
 // MARK: - Self-tests
 
 #if DEBUG
-extension ShepotControlPanelApp {
+extension SettingsWindowController {
     private static func isolatedModel(_ name: String,
                                       downloads: LocalModelDownloads = LocalModelDownloads())
         -> (model: ControlPanelModel, suite: String) {
         let suite = "com.kuziukov.shepot.\(name).\(UUID().uuidString)"
         let model = ControlPanelModel(settings: Settings(defaults: UserDefaults(suiteName: suite)!),
                                       downloads: downloads)
-        model.notifiesAgent = false
         return (model, suite)
     }
 
@@ -280,24 +257,20 @@ extension ShepotControlPanelApp {
 
     static func testPermissionRecoveryUI() throws {
         _ = NSApplication.shared
-        let app = ShepotControlPanelApp(settings: Settings(defaults: UserDefaults(
+        let controller = SettingsWindowController(settings: Settings(defaults: UserDefaults(
             suiteName: "com.kuziukov.shepot.permissions-test.\(UUID().uuidString)")!))
-        let model = app.model
-        model.notifiesAgent = false
+        let model = controller.model
         guard model.canResetPermissions == !model.dictationInProgress,
               !model.exportingDiagnostics else {
             throw localSpeechError("Reset and anonymous export must be available when idle")
         }
         model.resettingPermissions = true
-        model.serviceOperation = .restarting
-        guard !model.canResetPermissions,
-              app.applicationShouldTerminate(NSApp) == .terminateCancel else {
+        guard !model.canResetPermissions, !model.canRestartService, controller.blocksTermination else {
             throw localSpeechError("Reset must prevent concurrent recovery and premature exit")
         }
         model.resettingPermissions = false
-        model.serviceOperation = nil
-        guard app.applicationShouldTerminate(NSApp) == .terminateNow else {
-            throw localSpeechError("Panel must allow exit after reset")
+        guard !controller.blocksTermination else {
+            throw localSpeechError("Shepot must allow quitting after a reset")
         }
         try renderAllPanes(model)
     }
@@ -353,25 +326,22 @@ extension ShepotControlPanelApp {
     }
 
     private static func testDownloadWindowLifecycle() throws {
-        let app = ShepotControlPanelApp(downloads: slowDownloads(), settings: Settings(defaults: UserDefaults(
+        let controller = SettingsWindowController(downloads: slowDownloads(), settings: Settings(defaults: UserDefaults(
             suiteName: "com.kuziukov.shepot.window-test.\(UUID().uuidString)")!))
-        app.model.notifiesAgent = false
-        app.model.download(.whisperTurbo)
-        defer { app.model.downloads.cancel() }
+        controller.model.download(.whisperTurbo)
+        defer { controller.model.downloads.cancel() }
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 300),
                               styleMask: [.titled, .closable], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
-        app.window = window
-        app.windowWillClose(Notification(name: NSWindow.willCloseNotification, object: window))
-        guard app.model.downloads.isRunning,
-              !app.applicationShouldTerminateAfterLastWindowClosed(NSApp) else {
+        controller.window = window
+        controller.windowWillClose(Notification(name: NSWindow.willCloseNotification, object: window))
+        guard controller.model.downloads.isRunning, !controller.isShowing else {
             throw localSpeechError("Closing the window interrupted the download")
         }
-        app.model.cancelDownload()
-        waitUntil(3) { !app.model.downloads.isRunning }
-        guard !app.model.downloads.isRunning,
-              app.applicationShouldTerminateAfterLastWindowClosed(NSApp) else {
-            throw localSpeechError("Cancelled download still keeps the panel alive")
+        controller.model.cancelDownload()
+        waitUntil(3) { !controller.model.downloads.isRunning }
+        guard !controller.model.downloads.isRunning else {
+            throw localSpeechError("Cancelling the download did not stop it")
         }
     }
 

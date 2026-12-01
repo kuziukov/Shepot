@@ -56,8 +56,7 @@ final class ShepotApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var activeSpeechModelProfile: SpeechModelProfile = .productionDefault
     private var fallbackSpeechModelProfileAfterStartupFailure: SpeechModelProfile?
     private var startupTask: Task<Void, Never>?
-    /// Sparkle runs in the agent: it is the long-lived process, so opt-in
-    /// scheduled checks keep working while the control panel is closed.
+    /// Opt-in scheduled checks keep working while the settings window is closed.
     private lazy var updaterController = SPUStandardUpdaterController(
         startingUpdater: false, updaterDelegate: nil, userDriverDelegate: self)
     private var settingsReloadRetryWorkItem: DispatchWorkItem?
@@ -92,12 +91,8 @@ final class ShepotApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var workspacePowerObservers: [NSObjectProtocol] = []
     private var hotkeyPausedForExternalCapture = false
     private var hotkeyCaptureFailsafeTimer: Timer?
-    private var hotkeyRecorder: HotkeyRecorderController?
     private var shouldResumeRuntimeAfterWake = false
     private var didLogDeferredWakeRecovery = false
-    private var setupChecklistWindow: NSWindow?
-    private var setupChecklistRefreshTimer: Timer?
-    private var hotkeyTestSucceeded = false
     private var recordingLevelTimer: Timer?
     private var recordingVisualLevel: Float = 0
     private var recordingHUDPhase: CGFloat = 0
@@ -154,11 +149,11 @@ final class ShepotApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var statisticsOverlayPresented = false
     private var statisticsOverlayGlobalDismissMonitor: Any?
     private var statisticsOverlayLocalDismissMonitor: Any?
-    private var controlPanelLaunchInProgress = false
     private var didOpenWindowForMissingPermissions = false
-    /// launchd names its jobs' environment after the job label.
-    private let isManagedByLaunchd = ProcessInfo.processInfo.environment["XPC_SERVICE_NAME"] == AGENT_LABEL
-    private var controlPanelProcess: Process?
+    /// At login, or from scripts/install-local.sh, Shepot starts without its window.
+    private var launchedQuietly = false
+    /// Created on first use; the service runs without it at login.
+    private var settingsWindow: SettingsWindowController?
 
     /// Local transcript archive, newest first. UI applies the user's visible limit.
     private var history: [TranscriptHistoryEntry] = []
@@ -185,7 +180,6 @@ final class ShepotApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     /// In-session click counter per permission. The first click asks
     /// macOS; later clicks open the matching System Settings pane.
-    private var permClickCount: [Permission: Int] = [:]
 
     private struct CorrectionImportSummary {
         let total: Int
@@ -230,7 +224,6 @@ final class ShepotApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
                                    missingPermissions: missing) {
         case .rebuildMenuOnly:
             if isReady {
-                permClickCount.removeAll()
                 stopPermissionReadinessMonitor()
             }
             rebuildMenu()
@@ -318,6 +311,9 @@ final class ShepotApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        launchedQuietly = Self.launchedAsLoginItem()
+            || CommandLine.arguments.contains(BACKGROUND_LAUNCH_ARGUMENT)
+            || LegacyLaunchAgent.launchedThisProcess
         if settings.normalizeSpeechModelProfileForCurrentBuild() {
             log("ASR: reset unsupported saved speech model selection to \(settings.speechModelProfile.shortName)")
         }
@@ -347,7 +343,6 @@ final class ShepotApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         installWorkspacePowerObservers()
         installGlobalMouseMonitor()
-        installHotkeyCaptureObservers()
 
         // Configure hotkey listener up front so it picks up the user's
         // saved choice the moment the tap goes live.
@@ -357,55 +352,44 @@ final class ShepotApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         hotkey.setHistoryHotkey(settings.configuredHistoryHotkey)
         hotkey.setTriggerMode(settings.triggerMode)
         startStartup(reason: "launch")
-        // launchd starts the agent quietly at login. Started any other way
-        // (Xcode, a manual launch) it opens its window, as any app does.
-        if !isManagedByLaunchd {
-            openWindowAutomatically(reason: "launched outside launchd")
+        // The first launch adds Shepot to Login Items; macOS tells the user,
+        // who can turn it off there or in General.
+        if LoginItem.canChange, LoginItem.bundleIsInstalled, !settings.launchAtLoginConfigured {
+            settings.launchAtLoginConfigured = true
+            do {
+                try LoginItem.setEnabled(true)
+            } catch {
+                log("launch at login registration failed: \(error.localizedDescription)")
+            }
+        }
+        // At login Shepot starts quietly in the menu bar. Started any other
+        // way (Finder, Xcode) it opens its window, as any app does.
+        if !launchedQuietly {
+            openWindowAutomatically(reason: "opened by hand")
         }
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        openControlPanelFromAgent()
+        showSettingsWindow()
         return true
     }
 
-    private func openControlPanelFromAgent() {
-        if ShepotControlPanelRegistry.activateExistingPanelIfPresent() {
-            log("control panel activated from agent")
-            return
+    private func showSettingsWindow(pane: SettingsPane? = nil) {
+        let controller: SettingsWindowController
+        if let settingsWindow {
+            controller = settingsWindow
+        } else {
+            controller = SettingsWindowController(service: self)
+            controller.onVisibilityChange = { [weak self] in self?.refreshActivationPolicy() }
+            settingsWindow = controller
         }
-        guard !controlPanelLaunchInProgress else {
-            log("control panel open coalesced while launch is in progress")
-            return
-        }
-        guard let executablePath = Bundle.main.executablePath else {
-            log("control panel open failed: missing executable path")
-            return
-        }
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: executablePath)
-        process.arguments = []
-        process.environment = systemToolProcessEnvironment()
-        controlPanelLaunchInProgress = true
-        controlPanelProcess = process
-        process.terminationHandler = { [weak self] terminatedProcess in
-            Task { @MainActor in
-                guard let self else { return }
-                if self.controlPanelProcess === terminatedProcess {
-                    self.controlPanelProcess = nil
-                    self.controlPanelLaunchInProgress = false
-                }
-            }
-        }
-        do {
-            try process.run()
-            log("control panel opened from agent")
-        } catch {
-            controlPanelProcess = nil
-            controlPanelLaunchInProgress = false
-            log("control panel open failed: \(error.localizedDescription)")
-        }
+        controller.show(pane: pane)
     }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        settingsWindow?.blocksTermination == true ? .terminateCancel : .terminateNow
+    }
+
 
     func applicationDidBecomeActive(_ notification: Notification) {
         guard !isTerminating else { return }
@@ -414,11 +398,7 @@ final class ShepotApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func applicationWillTerminate(_ notification: Notification) {
         isTerminating = true
         stopAudioInputRecovery()
-        controlPanelProcess = nil
-        controlPanelLaunchInProgress = false
-        hotkeyRecorder?.cancel()
-        hotkeyRecorder = nil
-        publishAgentState(status: "stopping", detail: "Dictation service is stopping.")
+        settingsWindow?.prepareForTermination()
         settings.hasActiveRunMarker = false
         startupTask?.cancel()
         startupTask = nil
@@ -427,10 +407,10 @@ final class ShepotApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         settingsReloadRetryWorkItem?.cancel()
         settingsReloadRetryWorkItem = nil
         stopPermissionReadinessMonitor()
-        stopSetupChecklistRefreshTimer()
         removeWorkspacePowerObservers()
         removeGlobalMouseMonitor()
-        removeHotkeyCaptureObservers()
+        hotkeyCaptureFailsafeTimer?.invalidate()
+        hotkeyCaptureFailsafeTimer = nil
         correctionSyncTimer?.invalidate()
         correctionSyncTimer = nil
         cleanupPendingSharedCorrections(reason: "terminate")
@@ -446,45 +426,6 @@ final class ShepotApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
     }
 
-    private func installHotkeyCaptureObservers() {
-        let center = DistributedNotificationCenter.default()
-        center.addObserver(self,
-                           selector: #selector(externalHotkeyCaptureDidBegin(_:)),
-                           name: HOTKEY_CAPTURE_BEGIN_NOTIFICATION,
-                           object: nil)
-        center.addObserver(self,
-                           selector: #selector(externalHotkeyCaptureDidEnd(_:)),
-                           name: HOTKEY_CAPTURE_END_NOTIFICATION,
-                           object: nil)
-        center.addObserver(self,
-                           selector: #selector(externalSettingsDidChange(_:)),
-                           name: SETTINGS_CHANGED_NOTIFICATION,
-                           object: nil)
-        center.addObserver(self,
-                           selector: #selector(externalCheckForUpdatesRequested(_:)),
-                           name: CHECK_FOR_UPDATES_NOTIFICATION,
-                           object: nil)
-        center.addObserver(self,
-                           selector: #selector(externalAutomaticUpdateChecksChanged(_:)),
-                           name: AUTOMATIC_UPDATE_CHECKS_NOTIFICATION,
-                           object: nil)
-    }
-
-    private func removeHotkeyCaptureObservers() {
-        hotkeyCaptureFailsafeTimer?.invalidate()
-        hotkeyCaptureFailsafeTimer = nil
-        let center = DistributedNotificationCenter.default()
-        center.removeObserver(self, name: HOTKEY_CAPTURE_BEGIN_NOTIFICATION, object: nil)
-        center.removeObserver(self, name: HOTKEY_CAPTURE_END_NOTIFICATION, object: nil)
-        center.removeObserver(self, name: SETTINGS_CHANGED_NOTIFICATION, object: nil)
-        center.removeObserver(self, name: CHECK_FOR_UPDATES_NOTIFICATION, object: nil)
-        center.removeObserver(self, name: AUTOMATIC_UPDATE_CHECKS_NOTIFICATION, object: nil)
-    }
-
-    @objc private func externalSettingsDidChange(_ notification: Notification) {
-        guard !isTerminating else { return }
-        reloadSettingsWhenIdle(logDeferral: true)
-    }
 
     private func reloadSettingsWhenIdle(logDeferral: Bool = false) {
         settingsReloadRetryWorkItem?.cancel()
@@ -526,7 +467,7 @@ final class ShepotApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         log("settings reloaded without restarting the speech model")
     }
 
-    @objc private func externalHotkeyCaptureDidBegin(_ notification: Notification) {
+    private func pauseHotkeyForShortcutCapture() {
         guard !isRecording, !isBusy, !isTerminating else { return }
         hotkey.stop()
         hotkeyPausedForExternalCapture = true
@@ -539,11 +480,7 @@ final class ShepotApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 self?.resumeHotkeyAfterExternalCapture(reason: "failsafe")
             }
         }
-        log("HotkeyListener: paused for control-panel shortcut capture")
-    }
-
-    @objc private func externalHotkeyCaptureDidEnd(_ notification: Notification) {
-        resumeHotkeyAfterExternalCapture(reason: "control panel finished")
+        log("HotkeyListener: paused for shortcut capture in settings")
     }
 
     private func resumeHotkeyAfterExternalCapture(reason: String) {
@@ -1253,7 +1190,7 @@ final class ShepotApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private func openWindowAutomatically(reason: String) {
         guard !CommandLine.arguments.contains("--self-test") else { return }
         log("opening the Shepot window: \(reason)")
-        openControlPanelFromAgent()
+        showSettingsWindow()
     }
 
     private func missingPermissions() -> [Permission] {
@@ -1292,7 +1229,6 @@ final class ShepotApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         guard isCoreRuntimeReady else {
             let missing = missingPermissions()
             guard !missing.isEmpty else {
-                permClickCount.removeAll()
                 stopPermissionReadinessMonitor()
                 rebuildMenu()
                 return
@@ -1306,7 +1242,6 @@ final class ShepotApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if isReady {
             let missing = missingPermissions()
             guard !missing.isEmpty else {
-                permClickCount.removeAll()
                 stopPermissionReadinessMonitor()
                 rebuildMenu()
                 return
@@ -2848,10 +2783,6 @@ final class ShepotApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
                                                       audioRequestedAt: audioRequestedAt,
                                                       audioCompletedAt: audioCompletedAt)
             }
-        }
-        if setupChecklistWindow?.isVisible == true {
-            hotkeyTestSucceeded = true
-            updateSetupChecklist()
         }
         startRecordingLevelMeter(initialContext: initialContext)
         playRecordingStartSound()
@@ -4459,7 +4390,7 @@ final class ShepotApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     @objc private func showSetupFromHistoryOverlayClicked(_ sender: Any) {
         closeHistoryOverlay()
-        openControlPanelFromAgent()
+        showSettingsWindow()
     }
 
     private func confirmStopDictation() -> Bool {
@@ -4469,8 +4400,8 @@ final class ShepotApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         alert.alertStyle = .warning
         alert.messageText = localizedText("Выйти из Shepot?", "Quit Shepot?", language: language)
         alert.informativeText = localizedText(
-            "Диктовка по \(shortcut) перестанет работать, пока вы снова не откроете Shepot.",
-            "Dictation with \(shortcut) stops until you open Shepot again.",
+            "Диктовка по \(shortcut) перестанет работать до следующего запуска Shepot.",
+            "Dictation with \(shortcut) stops until Shepot starts again.",
             language: language)
         alert.addButton(withTitle: localizedText("Продолжить работу", "Keep Running", language: language))
         alert.addButton(withTitle: localizedText("Выйти", "Quit", language: language))
@@ -4481,19 +4412,15 @@ final class ShepotApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
     // MARK: - Menu
 
     private func rebuildMenu() {
-        publishAgentState()
+        settingsWindow?.refresh()
         updateMenuBarVisibility()
     }
 
-    private func publishAgentState(status explicitStatus: String? = nil,
-                                   detail explicitDetail: String? = nil) {
+    var runtimeState: AgentRuntimeState {
         let statusDetail = agentStateStatusDetail()
         let missing = missingPermissions().map(\.rawValue)
-        AgentRuntimeStateStore.write(
-            AgentRuntimeState(status: explicitStatus ?? statusDetail.status,
-                              detail: explicitDetail ?? statusDetail.detail,
-                              updatedAt: Date().timeIntervalSince1970,
-                              pid: getpid(),
+        return AgentRuntimeState(status: statusDetail.status,
+                              detail: statusDetail.detail,
                               isReady: isReady,
                               isRecording: isRecording,
                               isTranscribing: isBusy,
@@ -4507,10 +4434,7 @@ final class ShepotApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
                               modelDownloadTotalBytes: speechModelDownloadMetrics?.totalBytes,
                               modelDownloadBytesPerSecond: speechModelDownloadMetrics?.bytesPerSecond,
                               modelDownloadEstimatedSecondsRemaining: speechModelDownloadMetrics?.estimatedSecondsRemaining,
-                              modelDownloadProgressUpdatedAt: speechModelDownloadProgressUpdatedAt,
-                              bundleVersion: currentBundleVersionLabel(),
-                              managedByLaunchd: isManagedByLaunchd)
-        )
+                              modelDownloadProgressUpdatedAt: speechModelDownloadProgressUpdatedAt)
     }
 
     private func agentStateStatusDetail() -> (status: String, detail: String) {
@@ -4540,319 +4464,6 @@ final class ShepotApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         return ("starting", "Starting dictation service.")
     }
 
-    private func menuStatusTitle() -> String {
-        if isRecording {
-            return "Recording..."
-        }
-        if isBusy {
-            return "Transcribing..."
-        }
-        if isReady {
-            let hk = hotkey.hotkey.name
-            let verb = settings.triggerMode == .hold ? "Hold" : "Press"
-            return "\(verb) \(hk) to dictate"
-        }
-        if let failure = startupFailure {
-            return failure.statusTitle
-        }
-        if startupTask != nil || isRestartingAudioInput || isSwitchingSpeechModel {
-            return startupStatusTitle
-        }
-        if !missingPermissions().isEmpty {
-            return "Grant permissions to finish setup"
-        }
-        if isCoreRuntimeReady {
-            return "Starting hotkey listener…"
-        }
-        return "Shepot is not ready"
-    }
-
-    // MARK: - Setup checklist
-
-    func windowWillClose(_ notification: Notification) {
-        guard let window = notification.object as? NSWindow,
-              window === setupChecklistWindow else { return }
-        stopSetupChecklistRefreshTimer()
-        refreshActivationPolicy()
-    }
-
-    private func stopSetupChecklistRefreshTimer() {
-        setupChecklistRefreshTimer?.invalidate()
-        setupChecklistRefreshTimer = nil
-    }
-
-    private func updateSetupChecklist() {
-        guard let window = setupChecklistWindow else { return }
-        window.contentView = makeSetupChecklistView()
-        rebuildMenu()
-    }
-
-    private func makeSetupChecklistView() -> NSView {
-        let root = NSStackView()
-        root.orientation = .vertical
-        // NSStackView on macOS uses NSLayoutConstraint.Attribute for
-        // alignment and has no `.fill` case (UIKit-only). With
-        // `.leading` every child hugged its own content, so the
-        // right-edge Status / Grant column drifted between rows and
-        // the NSBox separators — which have no intrinsic width —
-        // collapsed to zero. After assembly we explicitly constrain
-        // each arranged subview to the inner content width so
-        // everything lines up at the same right edge.
-        root.alignment = .leading
-        root.spacing = 14
-        root.edgeInsets = NSEdgeInsets(top: 20, left: 22, bottom: 18, right: 22)
-        root.translatesAutoresizingMaskIntoConstraints = false
-
-        let title = setupLabel("Set Up Shepot", font: .systemFont(ofSize: 22, weight: .semibold))
-        let subtitle = setupLabel("Finish these checks before dictating. Shepot keeps this setup local to your Mac.",
-                                  font: .systemFont(ofSize: 13),
-                                  color: .secondaryLabelColor)
-        subtitle.preferredMaxLayoutWidth = 476
-        root.addArrangedSubview(title)
-        root.addArrangedSubview(subtitle)
-        root.addArrangedSubview(setupSeparator())
-
-        root.addArrangedSubview(makeSpeechModelSetupRow())
-        root.addArrangedSubview(makeAudioInputSetupRow())
-
-        for permission in Permission.allCases {
-            root.addArrangedSubview(makePermissionSetupRow(permission))
-        }
-
-        root.addArrangedSubview(makeHotkeySetupRow())
-
-        if !setupChecklistIsComplete {
-            let tip = setupLabel("Tip: If macOS does not show a permission prompt, click 'Open Settings' and enable Shepot in the displayed privacy section.",
-                                 font: .systemFont(ofSize: 11),
-                                 color: .secondaryLabelColor)
-            tip.preferredMaxLayoutWidth = 476
-            root.addArrangedSubview(tip)
-        }
-
-        let footer = NSStackView()
-        footer.orientation = .horizontal
-        footer.alignment = .centerY
-        footer.spacing = 10
-        footer.translatesAutoresizingMaskIntoConstraints = false
-
-        let summary = setupLabel(setupChecklistSummary(),
-                                 font: .systemFont(ofSize: 12),
-                                 color: .secondaryLabelColor)
-        let close = NSButton(title: setupChecklistIsComplete ? "Done" : "Close",
-                             target: self,
-                             action: #selector(closeSetupChecklistClicked(_:)))
-        close.bezelStyle = .rounded
-
-        footer.addArrangedSubview(summary)
-        footer.addArrangedSubview(NSView())
-        footer.addArrangedSubview(close)
-        footer.setHuggingPriority(.defaultLow, for: .horizontal)
-        root.addArrangedSubview(setupSeparator())
-        root.addArrangedSubview(footer)
-
-        // Force every arranged subview to fill the inner content width
-        // (root width minus left + right insets). Without this the row
-        // NSStackViews hug their content and the right-aligned Status /
-        // Grant column drifts between rows; the NSBox separators have
-        // no intrinsic width and collapse entirely.
-        let innerWidthInset = -(root.edgeInsets.left + root.edgeInsets.right)
-        for view in root.arrangedSubviews {
-            view.widthAnchor.constraint(equalTo: root.widthAnchor,
-                                        constant: innerWidthInset).isActive = true
-        }
-
-        let container = NSView()
-        container.addSubview(root)
-        NSLayoutConstraint.activate([
-            root.leadingAnchor.constraint(equalTo: container.leadingAnchor),
-            root.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-            root.topAnchor.constraint(equalTo: container.topAnchor),
-            root.bottomAnchor.constraint(equalTo: container.bottomAnchor),
-            root.widthAnchor.constraint(equalToConstant: 520),
-        ])
-        return container
-    }
-
-    private var setupChecklistIsComplete: Bool {
-        isSpeechModelReady
-            && isReady
-            && missingPermissions().isEmpty
-    }
-
-    private func setupChecklistSummary() -> String {
-        setupChecklistIsComplete
-            ? "Setup is complete. Use Shepot from the Dock or shortcuts."
-            : "You can close this window; the menu will keep tracking setup."
-    }
-
-    private func makeSpeechModelSetupRow() -> NSView {
-        let state = speechModelSetupRowState(profile: settings.speechModelProfile,
-                                             isSpeechModelReady: isSpeechModelReady,
-                                             isStartupInProgress: startupTask != nil || isSwitchingSpeechModel,
-                                             startupStatusTitle: startupStatusTitle,
-                                             failure: startupFailure)
-
-        return makeSetupChecklistRow(title: "Speech model",
-                                     detail: state.detail,
-                                     status: state.status,
-                                     buttonTitle: state.buttonTitle,
-                                     action: state.buttonTitle == nil ? nil : #selector(retryStartupFromSetupClicked(_:)))
-    }
-
-    private func makeAudioInputSetupRow() -> NSView {
-        let state = audioInputSetupRowState(isSpeechModelReady: isSpeechModelReady,
-                                            isCoreRuntimeReady: isCoreRuntimeReady,
-                                            isStartupInProgress: startupTask != nil || isRestartingAudioInput,
-                                            startupStatusTitle: startupStatusTitle,
-                                            failure: startupFailure)
-        return makeSetupChecklistRow(title: "Audio input",
-                                     detail: state.detail,
-                                     status: state.status,
-                                     buttonTitle: state.buttonTitle,
-                                     action: state.buttonTitle == nil ? nil : #selector(retryStartupFromSetupClicked(_:)))
-    }
-
-    private func makePermissionSetupRow(_ permission: Permission) -> NSView {
-        let granted = Permissions.isGranted(permission)
-        let clicks = permClickCount[permission] ?? 0
-        return makeSetupChecklistRow(title: permission.rawValue,
-                                     detail: setupDetail(for: permission),
-                                     status: granted ? "Granted" : "Missing",
-                                     buttonTitle: granted ? nil : (clicks >= 1 ? "Try Again" : "Grant"),
-                                     action: granted ? nil : #selector(grantSetupPermissionClicked(_:)),
-                                     tag: Permission.allCases.firstIndex(of: permission) ?? -1)
-    }
-
-    private func makeHotkeySetupRow() -> NSView {
-        let state = hotkeySetupRowState(isReady: isReady,
-                                        hotkeyTestSucceeded: hotkeyTestSucceeded,
-                                        triggerMode: settings.triggerMode,
-                                        hotkeyName: hotkey.hotkey.name,
-                                        failure: startupFailure)
-
-        return makeSetupChecklistRow(title: "Hotkey",
-                                     detail: state.detail,
-                                     status: state.status,
-                                     buttonTitle: state.buttonTitle,
-                                     action: state.buttonTitle == nil ? nil : #selector(retryStartupFromSetupClicked(_:)))
-    }
-
-    private func setupDetail(for permission: Permission) -> String {
-        switch permission {
-        case .microphone:
-            return "Captures your voice while dictating. Click 'Grant', then click 'OK' in the macOS prompt."
-        case .accessibility:
-            return "Detects the dictation hotkey and pastes the transcript at your cursor. Click 'Grant' to open System Settings → Privacy & Security → Accessibility, then enable the toggle next to 'Shepot'."
-        }
-    }
-
-    private func makeSetupChecklistRow(title: String,
-                                       detail: String,
-                                       status: String,
-                                       buttonTitle: String? = nil,
-                                       action: Selector? = nil,
-                                       tag: Int = 0) -> NSView {
-        let row = NSStackView()
-        row.orientation = .horizontal
-        row.alignment = .centerY
-        row.spacing = 14
-        row.translatesAutoresizingMaskIntoConstraints = false
-
-        let textStack = NSStackView()
-        textStack.orientation = .vertical
-        textStack.alignment = .leading
-        textStack.spacing = 2
-
-        textStack.addArrangedSubview(setupLabel(title, font: .systemFont(ofSize: 13, weight: .semibold)))
-        
-        let detailLabel = setupLabel(detail, font: .systemFont(ofSize: 12), color: .secondaryLabelColor)
-        detailLabel.preferredMaxLayoutWidth = (buttonTitle != nil) ? 310 : 380
-        textStack.addArrangedSubview(detailLabel)
-
-        let statusLabel = setupLabel(status,
-                                     font: .systemFont(ofSize: 12, weight: .medium),
-                                     color: setupStatusColor(status))
-        statusLabel.alignment = .right
-        statusLabel.setContentHuggingPriority(.required, for: .horizontal)
-
-        row.addArrangedSubview(textStack)
-        row.addArrangedSubview(NSView())
-        row.addArrangedSubview(statusLabel)
-
-        if let buttonTitle, let action {
-            let button = NSButton(title: buttonTitle, target: self, action: action)
-            button.bezelStyle = .rounded
-            button.tag = tag
-            button.setContentHuggingPriority(.required, for: .horizontal)
-            row.addArrangedSubview(button)
-        }
-
-        row.setHuggingPriority(.defaultLow, for: .horizontal)
-        return row
-    }
-
-    private func setupLabel(_ text: String, font: NSFont, color: NSColor = .labelColor) -> NSTextField {
-        let label = NSTextField(labelWithString: text)
-        label.font = font
-        label.textColor = color
-        label.lineBreakMode = .byWordWrapping
-        label.maximumNumberOfLines = 0
-        return label
-    }
-
-    private func setupStatusColor(_ status: String) -> NSColor {
-        switch status {
-        case "Granted", "Ready", "Detected", "Set":
-            return .systemGreen
-        case "Missing", "Needs retry", "Required":
-            return .systemOrange
-        default:
-            return .secondaryLabelColor
-        }
-    }
-
-    private func setupSeparator() -> NSBox {
-        let separator = NSBox()
-        separator.boxType = .separator
-        return separator
-    }
-
-    @objc private func closeSetupChecklistClicked(_ sender: NSButton) {
-        setupChecklistWindow?.close()
-    }
-
-    @objc private func retryStartupFromSetupClicked(_ sender: NSButton) {
-        startStartup(reason: "setup checklist retry")
-    }
-
-    @objc private func grantSetupPermissionClicked(_ sender: NSButton) {
-        guard Permission.allCases.indices.contains(sender.tag) else { return }
-        requestPermissionFromMenu(Permission.allCases[sender.tag])
-    }
-
-    // MARK: - Permission row
-
-    private func requestPermissionFromMenu(_ p: Permission) {
-        if Permissions.isGranted(p) {
-            permClickCount[p] = nil
-            log("perm click ignored: \(p.rawValue) already granted")
-            completeReadinessIfPossible(reason: "permission already granted")
-            return
-        }
-
-        let clicks = (permClickCount[p] ?? 0) + 1
-        permClickCount[p] = clicks
-        log("perm click #\(clicks): \(p.rawValue)")
-
-        if clicks >= 2 {
-            Permissions.openSettings(for: p)
-        } else {
-            Permissions.request(p)
-        }
-        startPermissionReadinessMonitor(reason: "permission grant")
-        updateSetupChecklist()
-        rebuildMenu()
-    }
 
     // MARK: - Settings submenu
 
@@ -5032,8 +4643,9 @@ final class ShepotApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         NSApp.activate(ignoringOtherApps: true)
     }
 
+    /// Shepot lives in the menu bar; it shows in the Dock only while its window is open.
     private var shouldShowDockIcon: Bool {
-        false
+        settingsWindow?.isShowing == true
     }
 
     private func refreshActivationPolicy() {
@@ -5479,17 +5091,6 @@ final class ShepotApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         updaterController.checkForUpdates(sender)
     }
 
-    @objc private func externalCheckForUpdatesRequested(_ notification: Notification) {
-        log("update check requested by the control panel")
-        checkForUpdatesClicked(nil)
-    }
-
-    /// Setting the property (not just the default) makes Sparkle reschedule.
-    @objc private func externalAutomaticUpdateChecksChanged(_ notification: Notification) {
-        guard let enabled = notification.userInfo?["enabled"] as? Bool else { return }
-        updaterController.updater.automaticallyChecksForUpdates = enabled
-        log("automatic update checks \(enabled ? "enabled" : "disabled") from the control panel")
-    }
 
     // MARK: - About dialog
 
@@ -5569,7 +5170,7 @@ extension ShepotApp: NSMenuDelegate {
     }
 
     @objc private func openSettingsFromStatusMenu(_ sender: NSMenuItem) {
-        openControlPanelFromAgent()
+        showSettingsWindow()
     }
 
     @objc private func showHistoryFromStatusMenu(_ sender: NSMenuItem) {
@@ -5581,14 +5182,80 @@ extension ShepotApp: NSMenuDelegate {
         copyHistoryText(last.text)
     }
 
-    /// A plain exit would be relaunched by launchd (KeepAlive), so quitting
-    /// turns the service off until the user opens Shepot again.
     @objc private func quitFromStatusMenu(_ sender: NSMenuItem) {
         guard confirmStopDictation() else { return }
-        settings.agentEnabled = false
-        _ = settings.refreshFromDisk()
-        log("service stopped from the menu bar")
-        ShepotAgentService.unloadFromAgent()
+        quitShepot(reason: "the menu bar")
+    }
+
+    private func quitShepot(reason: String) {
+        log("quit from \(reason)")
+        LegacyLaunchAgent.stopKeepAlive()
+        NSApp.terminate(nil)
+    }
+
+    /// The login item launch carries this in the open-application event.
+    private static func launchedAsLoginItem() -> Bool {
+        guard let event = NSAppleEventManager.shared().currentAppleEvent,
+              event.eventID == kAEOpenApplication else { return false }
+        return event.paramDescriptor(forKeyword: keyAEPropData)?.enumCodeValue == keyAELaunchedAsLogInItem
+    }
+}
+
+// MARK: - Settings window
+
+extension ShepotApp: DictationServiceControl {
+    func settingsDidChange() {
+        guard !isTerminating else { return }
+        reloadSettingsWhenIdle(logDeferral: true)
+    }
+
+    func beginShortcutCapture() {
+        pauseHotkeyForShortcutCapture()
+    }
+
+    func endShortcutCapture() {
+        resumeHotkeyAfterExternalCapture(reason: "shortcut capture finished")
+    }
+
+    func checkForUpdates() {
+        checkForUpdatesClicked(nil)
+    }
+
+    /// Setting the property (not just the default) makes Sparkle reschedule.
+    func setAutomaticUpdateChecks(_ enabled: Bool) {
+        updaterController.updater.automaticallyChecksForUpdates = enabled
+        log("automatic update checks \(enabled ? "enabled" : "disabled") from settings")
+    }
+
+    func restartDictation() {
+        guard !isRecording, !isBusy, !isTerminating else { return }
+        startStartup(reason: "restart from settings")
+    }
+
+    /// The settings window confirms first.
+    func quit() {
+        quitShepot(reason: "settings")
+    }
+
+    func setLaunchAtLogin(_ enabled: Bool) throws {
+        try LoginItem.setEnabled(enabled)
+    }
+
+    func relaunch() throws {
+        log("relaunching after a permission reset")
+        let relaunch = Process()
+        relaunch.executableURL = URL(fileURLWithPath: "/bin/sh")
+        relaunch.arguments = ["-c", """
+            count=0
+            while kill -0 "$1" 2>/dev/null; do
+                count=$((count + 1))
+                [ "$count" -lt 100 ] || exit 1
+                sleep 0.1
+            done
+            exec /usr/bin/open "$2"
+            """, "relaunch", String(getpid()), Bundle.main.bundlePath]
+        try relaunch.run()
+        LegacyLaunchAgent.stopKeepAlive()
         NSApp.terminate(nil)
     }
 }
