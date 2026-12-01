@@ -1081,8 +1081,8 @@ final class ControlPanelModel {
     }
 
     private var cachedModelDetail: String {
-        t("Файлы уже на этом Mac, ничего не скачивается. После обновления подготовка для Neural Engine может занять до полуминуты.",
-          "The files are already on this Mac; nothing is downloading. After an update, preparing it for the Neural Engine can take up to half a minute.")
+        t("Модель уже на этом Mac, ничего не скачивается.",
+          "The model is already on this Mac; nothing is downloading.")
     }
 
     private func localizedServiceDetail(_ state: AgentRuntimeState) -> String {
