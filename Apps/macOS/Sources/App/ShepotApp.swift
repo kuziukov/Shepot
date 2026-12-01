@@ -284,14 +284,19 @@ final class ShepotApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
             hotkey.canStartRecording = nil
             hotkey.resetToggleState()
             hotkey.stop()
-            log("readiness failed (\(reason)): hotkey listener unavailable")
             setMenuBarState(.error)
             if missingPermissions().isEmpty {
+                if startupFailure?.stage != .hotkeyListener {
+                    log("readiness failed (\(reason)): hotkey listener unavailable")
+                }
                 startupFailure = StartupFailure(stage: .hotkeyListener,
                                                 detail: "The keyboard event tap could not be started.")
             } else {
-                startPermissionReadinessMonitor(reason: reason)
+                log("readiness failed (\(reason)): hotkey listener unavailable")
             }
+            // A just-granted Accessibility switch can take a moment to let the
+            // tap through; the monitor retries instead of failing for good.
+            startPermissionReadinessMonitor(reason: reason)
             rebuildMenu()
             return
         }
@@ -927,6 +932,18 @@ final class ShepotApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     private func startAudioInputWithRetries(reason: String,
                                             initialStatusTitle: String) async throws {
+        // Starting the engine without microphone access makes macOS prompt
+        // right away, before the user has clicked Grant. Show the window with
+        // the Grant buttons and wait for access instead.
+        if !Permissions.isGranted(.microphone) {
+            enterPermissionBlockedState(reason: reason)
+            while !Permissions.isGranted(.microphone) {
+                try await Task.sleep(nanoseconds: 1_000_000_000)
+                guard !isTerminating, !systemIsSleeping else { throw CancellationError() }
+            }
+            log("microphone access granted; starting audio input (\(reason))")
+        }
+
         let totalAttempts = AUDIO_START_RETRY_DELAYS_SECONDS.count + 1
         var lastError: Error?
 
@@ -4725,9 +4742,7 @@ final class ShepotApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         case .microphone:
             return "Captures your voice while dictating. Click 'Grant', then click 'OK' in the macOS prompt."
         case .accessibility:
-            return "Pastes the transcript at your cursor. Click 'Grant' to open System Settings → Privacy & Security → Accessibility, then enable the toggle next to 'Shepot'."
-        case .inputMonitoring:
-            return "Lets Shepot detect the dictation hotkey. Click 'Grant' to open System Settings → Privacy & Security → Input Monitoring, then enable the toggle next to 'Shepot'."
+            return "Detects the dictation hotkey and pastes the transcript at your cursor. Click 'Grant' to open System Settings → Privacy & Security → Accessibility, then enable the toggle next to 'Shepot'."
         }
     }
 

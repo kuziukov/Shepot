@@ -1019,7 +1019,7 @@ enum ShepotSelfTest {
                 recordingActive: false,
                 transcribing: false,
                 memoryLines: ["Resident: 100 MB"],
-                permissionLines: ["Microphone: granted", "Accessibility: granted", "Input Monitoring: granted"],
+                permissionLines: ["Microphone: granted", "Accessibility: granted"],
                 settingLines: [
                     "Speech model: Multilingual (Parakeet TDT v3)",
                     "Language: Auto-detect",

@@ -375,7 +375,6 @@ final class ControlPanelModel {
         switch permission {
         case .microphone: return t("Микрофон", "Microphone")
         case .accessibility: return t("Универсальный доступ", "Accessibility")
-        case .inputMonitoring: return t("Мониторинг ввода", "Input Monitoring")
         }
     }
 
@@ -385,11 +384,8 @@ final class ControlPanelModel {
             return t("Запись голоса только во время активной диктовки.",
                      "Lets the service hear your voice while dictation is active.")
         case .accessibility:
-            return t("Поиск активного поля и вставка готового текста.",
-                     "Lets the service find the active field and insert text.")
-        case .inputMonitoring:
-            return t("Глобальное распознавание выбранного сочетания клавиш.",
-                     "Lets the service detect your shortcut globally.")
+            return t("Сочетание клавиш для диктовки, поиск активного поля и вставка текста.",
+                     "Lets the service detect your shortcut, find the active field and insert text.")
         }
     }
 

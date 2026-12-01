@@ -39,5 +39,5 @@ ever leaves the Mac.
 ## macOS permissions
 
 - **Microphone** records speech while dictation is active.
-- **Accessibility** inserts the resulting text into the focused field.
-- **Input Monitoring** observes the configured global hotkey.
+- **Accessibility** observes the configured global hotkey and inserts the
+  resulting text into the focused field.

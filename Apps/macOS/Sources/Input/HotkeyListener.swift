@@ -778,7 +778,7 @@ final class HotkeyListener {
             },
             userInfo: opaqueSelf
         ) else {
-            log("CGEvent.tapCreate failed — Input Monitoring permission missing?")
+            log("CGEvent.tapCreate failed — Accessibility permission missing?")
             return false
         }
 

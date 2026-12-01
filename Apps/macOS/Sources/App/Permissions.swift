@@ -19,7 +19,6 @@ import UniformTypeIdentifiers
 enum Permission: String, CaseIterable, Equatable {
     case microphone = "Microphone"
     case accessibility = "Accessibility"
-    case inputMonitoring = "Input Monitoring"
 }
 
 enum ReadinessTransition: Equatable {
@@ -433,8 +432,6 @@ final class Permissions {
             return AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
         case .accessibility:
             return AXIsProcessTrusted()
-        case .inputMonitoring:
-            return CGPreflightListenEventAccess()
         }
     }
 
@@ -463,12 +460,6 @@ final class Permissions {
             // string literal that matches its documented value.
             let key = "AXTrustedCheckOptionPrompt"
             _ = AXIsProcessTrustedWithOptions([key: kCFBooleanTrue!] as CFDictionary)
-        case .inputMonitoring:
-            // CGRequestListenEventAccess is the canonical request
-            // path for CGEventTap clients. On macOS 26 it registers
-            // the app in the Input Monitoring list and shows the
-            // native permission prompt.
-            _ = CGRequestListenEventAccess()
         }
     }
 
@@ -479,8 +470,6 @@ final class Permissions {
             subpath = "Privacy_Microphone"
         case .accessibility:
             subpath = "Privacy_Accessibility"
-        case .inputMonitoring:
-            subpath = "Privacy_ListenEvent"
         }
         if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?\(subpath)") {
             NSWorkspace.shared.open(url)
@@ -491,14 +480,11 @@ final class Permissions {
     /// Only ever called from an explicit, confirmed action in Settings —
     /// never automatically.
     nonisolated static func resetAll() -> [String] {
-        let services: [Permission: String] = [
-            .microphone: "Microphone",
-            .accessibility: "Accessibility",
-            .inputMonitoring: "ListenEvent",
-        ]
+        // ListenEvent (Input Monitoring) is no longer requested, but earlier
+        // builds asked for it; reset clears that grant too.
+        let services = ["Microphone", "Accessibility", "ListenEvent"]
         var failures: [String] = []
-        for permission in Permission.allCases {
-            guard let service = services[permission] else { continue }
+        for service in services {
             let process = Process()
             process.executableURL = URL(fileURLWithPath: "/usr/bin/tccutil")
             process.arguments = ["reset", service, SETTINGS_SUITE]

@@ -148,8 +148,8 @@ private struct GeneralPane: View {
                             isPresented: $model.confirmingPermissionReset) {
             Button(model.t("Сбросить", "Reset"), role: .destructive) { model.resetPermissions() }
         } message: {
-            Text(model.t("Микрофон, Универсальный доступ и Мониторинг ввода будут отозваны. Shepot перезапустится, затем выдайте доступ заново.",
-                         "Microphone, Accessibility, and Input Monitoring access will be revoked. Shepot restarts; then grant access again."))
+            Text(model.t("Доступ к микрофону и Универсальный доступ будут отозваны. Shepot перезапустится, затем выдайте доступ заново.",
+                         "Microphone and Accessibility access will be revoked. Shepot restarts; then grant access again."))
         }
     }
 }
@@ -624,10 +624,16 @@ private struct AboutPane: View {
             }
 
             Section(model.t("Приватность", "Privacy")) {
-                Label(model.t("Аудио и распознавание остаются на Mac. Сеть нужна для первой загрузки модели, проверки обновлений по вашему запросу и — только если включена AI-чистка — для отправки текста на выбранный вами сервер.",
-                              "Audio and transcription stay on this Mac. The network is used for the first model download, update checks you allow, and — only if AI cleanup is on — sending text to the endpoint you chose."),
-                      systemImage: "lock.shield")
-                    .fixedSize(horizontal: false, vertical: true)
+                HStack(alignment: .center, spacing: 12) {
+                    Image(systemName: "lock.shield.fill")
+                        .font(.system(size: 30))
+                        .foregroundStyle(.tint)
+                        .accessibilityHidden(true)
+                    Text(model.t("Аудио и распознавание остаются на Mac. Сеть нужна для первой загрузки модели, проверки обновлений по вашему запросу и — только если включена AI-чистка — для отправки текста на выбранный вами сервер.",
+                                 "Audio and transcription stay on this Mac. The network is used for the first model download, update checks you allow, and — only if AI cleanup is on — sending text to the endpoint you chose."))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(.vertical, 4)
             }
 
             Section {
