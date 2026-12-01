@@ -1071,13 +1071,18 @@ final class ControlPanelModel {
         case "downloading":
             return (state.modelDownloadTotalBytes ?? 0) > 0
                 ? t("Скачиваю модель", "Downloading model")
-                : t("Загружаю локальную модель", "Loading local model")
+                : t("Открываю модель", "Opening model")
         case "preparing": return t("Готовлю Neural Engine", "Preparing Neural Engine")
         case "recovering": return t("Восстанавливаю диктовку", "Recovering dictation")
         case "audio": return t("Подключаю микрофон", "Starting microphone")
         case "finishing": return t("Почти готово", "Almost ready")
         default: return t("Запускаю службу", "Starting service")
         }
+    }
+
+    private var cachedModelDetail: String {
+        t("Файлы уже на этом Mac, ничего не скачивается. После обновления подготовка для Neural Engine может занять до полуминуты.",
+          "The files are already on this Mac; nothing is downloading. After an update, preparing it for the Neural Engine can take up to half a minute.")
     }
 
     private func localizedServiceDetail(_ state: AgentRuntimeState) -> String {
@@ -1100,8 +1105,10 @@ final class ControlPanelModel {
                               "Checking model file availability and integrity…")
                 return stalled ? "\(title)\n\(networkHint(stalled: true))" : title
             case "downloading":
-                guard let downloaded = state.modelDownloadedBytes, let total = state.modelDownloadTotalBytes else {
-                    return t("Загружаю языковую модель…", "Loading speech model…")
+                // FluidAudio reports reading cached files as a download with nothing to fetch.
+                guard let downloaded = state.modelDownloadedBytes, let total = state.modelDownloadTotalBytes,
+                      total > 0 else {
+                    return cachedModelDetail
                 }
                 var parts = [t("Скачано \(byteCount(downloaded)) из \(byteCount(total))",
                                "Downloaded \(byteCount(downloaded)) of \(byteCount(total))")]
@@ -1134,11 +1141,10 @@ final class ControlPanelModel {
                 return t("Все компоненты готовы. Завершаю запуск…", "All components are ready. Finishing startup…")
             default:
                 if state.detail.hasPrefix("Loading cached speech model") {
-                    return t("Модель уже на Mac. Загружаю её с диска — ничего не скачивается.",
-                             "The model is already on this Mac. Loading it from disk; nothing is downloading.")
+                    return cachedModelDetail
                 }
                 if state.detail.hasPrefix("Loading speech model") {
-                    return t("Загружаю языковую модель…", "Loading speech model…")
+                    return t("Открываю языковую модель…", "Opening the speech model…")
                 }
                 return t("Запускаю службу диктовки…", "Starting dictation service…")
             }
