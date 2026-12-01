@@ -47,6 +47,12 @@
 	<string>Shepot, based on Shepot. MIT licensed.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Shepot records audio while dictation is active, then transcribes it locally on your Mac.</string>
+	<key>SUEnableAutomaticChecks</key>
+	<false/>
+	<key>SUFeedURL</key>
+	<string>https://raw.githubusercontent.com/kuziukov/shepot/main/appcast.xml</string>
+	<key>SUPublicEDKey</key>
+	<string>eyWu2NxrC8sq+m/xdcE4ZgSRRMEMNxPbw7qbyLPgfPs=</string>
 	<key>UTExportedTypeDeclarations</key>
 	<array>
 		<dict>

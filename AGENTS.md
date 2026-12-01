@@ -24,8 +24,8 @@
   debug build as the agent; opening `/Applications/Shepot.app` restores the
   installed agent.
 - Never change the signing identity during an installation. Preserve the
-  installed designated requirement: the pinned release certificate or the
-  existing Apple Development identity. Never silently rotate the release key.
+  installed designated requirement: the existing Apple Development or
+  Developer ID identity of team `3DX8D7L7Y6`.
 - Never call `tccutil reset` automatically. Permission removal is an explicit
   user action.
 - Never open more than one macOS privacy pane for a permission request.
@@ -38,3 +38,15 @@
   with the stable local identity when available, replaces the single
   installed bundle, and restarts the background agent without opening
   another app window.
+
+## Updates
+
+- Updates are delivered only by Sparkle from `appcast.xml` on `main`
+  (`SUFeedURL`). Automatic checks are opt-in (`SUEnableAutomaticChecks` is
+  `NO`); the app makes no update request unless the user asks or opts in.
+- Sparkle runs in the agent. The control panel asks it to check through the
+  `com.kuziukov.shepot.check-for-updates` distributed notification, and
+  restarts an agent still running a previous build.
+- The EdDSA private key lives only in the publisher's login Keychain
+  (`generate_keys --account shepot`). Never regenerate or replace it, and
+  never change `SUPublicEDKey`: existing installs would reject every update.

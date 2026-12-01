@@ -67,32 +67,34 @@ BUILT_APP="$ROOT_DIR/build/DerivedData/Build/Products/Release/Shepot.app"
 [[ -x "$BUILT_APP/Contents/MacOS/Shepot" ]] || fail "The Xcode build did not produce $BUILT_APP"
 ditto "$BUILT_APP" "$STAGE_APP"
 
-case "${SHEPOT_RUNTIME_MODE:-embedded}" in
+case "${SHEPOT_RUNTIME_MODE:-download}" in
     embedded)
         bash "$ROOT_DIR/scripts/prepare-runtime-asset.sh"
         cp "$ROOT_DIR/dist/speech-runtime/Shepot-SpeechRuntime.tar.gz" "$STAGE_APP/Contents/Resources/"
         ;;
-    download) ;; # Compatibility archive for the <=64 MB updater in v0.2.47.
+    download) ;; # The app downloads the runtime when an extra model is chosen.
     *) fail "Invalid SHEPOT_RUNTIME_MODE" ;;
 esac
-SIGN_ARGS=(--force --deep --sign "$SIGN_IDENTITY" --options runtime
-           --entitlements "$ROOT_DIR/Apps/macOS/Shepot.entitlements")
+SIGN_ARGS=(--force --sign "$SIGN_IDENTITY" --options runtime)
 if [[ "$SIGN_IDENTITY" == "-" ]]; then
     SIGN_ARGS+=(--timestamp=none)
+    say "Development ad-hoc build: macOS permissions will not survive reinstalling it."
 else
     SIGN_ARGS+=(--timestamp)
 fi
 
+# Inside-out, as Sparkle documents: nested helpers keep their own (empty)
+# entitlements; only the app itself gets the microphone entitlements.
 say "Signing the app..."
-if [[ "${SHEPOT_RELEASE_BUILD:-0}" == "1" ]]; then
-    bash "$ROOT_DIR/scripts/release-signing.sh" sign "$STAGE_APP" "$ROOT_DIR/Apps/macOS/Shepot.entitlements"
-    codesign --verify --strict "-R=certificate leaf = H\"$(cat "$ROOT_DIR/release-signing.sha1")\"" "$STAGE_APP"
-else
-    if [[ "$SIGN_IDENTITY" == "-" ]]; then
-        say "Development ad-hoc build: use scripts/package-release.sh for a public release with a stable identity."
-    fi
-    codesign "${SIGN_ARGS[@]}" "$STAGE_APP"
+SPARKLE="$STAGE_APP/Contents/Frameworks/Sparkle.framework"
+if [[ -d "$SPARKLE" ]]; then
+    codesign "${SIGN_ARGS[@]}" "$SPARKLE/Versions/B/XPCServices/Installer.xpc"
+    codesign "${SIGN_ARGS[@]}" --preserve-metadata=entitlements "$SPARKLE/Versions/B/XPCServices/Downloader.xpc"
+    codesign "${SIGN_ARGS[@]}" "$SPARKLE/Versions/B/Autoupdate"
+    codesign "${SIGN_ARGS[@]}" "$SPARKLE/Versions/B/Updater.app"
+    codesign "${SIGN_ARGS[@]}" "$SPARKLE"
 fi
+codesign "${SIGN_ARGS[@]}" --entitlements "$ROOT_DIR/Apps/macOS/Shepot.entitlements" "$STAGE_APP"
 codesign --verify --deep --strict "$STAGE_APP"
 
 mkdir -p "$(dirname "$OUTPUT_APP")"

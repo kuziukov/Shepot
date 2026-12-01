@@ -22,20 +22,13 @@ jobs:
         run: ./scripts/build-app.sh "$RUNNER_TEMP/Shepot.app"
       - name: Verify app bundle
         run: |
-          test -x "$RUNNER_TEMP/Shepot.app/Contents/MacOS/Shepot"
-          codesign --verify --deep --strict "$RUNNER_TEMP/Shepot.app"
-      - name: Exercise installer and uninstaller
-        run: |
-          mkdir -p "$RUNNER_TEMP/release"
-          ditto -c -k --sequesterRsrc --keepParent \
-            "$RUNNER_TEMP/Shepot.app" "$RUNNER_TEMP/release/Shepot.zip"
-          checksum="$(shasum -a 256 "$RUNNER_TEMP/release/Shepot.zip" | awk '{print $1}')"
-          SHEPOT_RELEASE_URL="file://$RUNNER_TEMP/release/Shepot.zip" \
-          SHEPOT_RELEASE_SHA256="$checksum" \
-          SHEPOT_SKIP_MODEL_INSTALL=1 \
-          SHEPOT_NO_OPEN=1 \
-            ./install.sh
-          test -x /Applications/Shepot.app/Contents/MacOS/Shepot
-          codesign --verify --deep --strict /Applications/Shepot.app
-          ./uninstall.sh
-          test ! -e /Applications/Shepot.app
+          app="$RUNNER_TEMP/Shepot.app"
+          test -x "$app/Contents/MacOS/Shepot"
+          codesign --verify --deep --strict "$app"
+          test -d "$app/Contents/Frameworks/Sparkle.framework"
+          test -n "$(plutil -extract SUPublicEDKey raw -o - "$app/Contents/Info.plist")"
+          codesign -d --entitlements :- "$app" > "$RUNNER_TEMP/entitlements.plist" 2>/dev/null
+          test "$(/usr/libexec/PlistBuddy -c 'Print :com.apple.security.device.audio-input' "$RUNNER_TEMP/entitlements.plist")" = "true"
+          # Sparkle's helpers must not inherit the app's microphone entitlement.
+          ! codesign -d --entitlements :- "$app/Contents/Frameworks/Sparkle.framework/Versions/B/Autoupdate" 2>/dev/null \
+            | grep -q audio-input

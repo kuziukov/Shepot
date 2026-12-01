@@ -15,9 +15,11 @@ Shepot is designed for local dictation.
 
 ## Network access
 
-Shepot uses the network to download the speech model through
-FluidAudio and to check the public GitHub releases endpoint for updates. The
-installer downloads the application from the same public repository. It has no
+Shepot uses the network to download the speech model from Hugging Face
+through FluidAudio and, for optional extra models, a pinned Python runtime from
+this repository's GitHub releases. Sparkle requests the update feed
+(`appcast.xml` on GitHub) only when you click **Check** or opt in to automatic
+checks; Sparkle's anonymous system profiling is not enabled. There is no
 account system, advertising, analytics, or telemetry.
 
 ### Optional AI cleanup (off by default)

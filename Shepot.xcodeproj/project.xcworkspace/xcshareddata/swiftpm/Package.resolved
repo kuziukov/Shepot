@@ -1,5 +1,5 @@
 {
-  "originHash" : "37196dc422d127eee2939602d7261da09f27f75e8fc4d880331f9c7dedb1c52c",
+  "originHash" : "996f831bfd63d84b2669e0a2dfa1b4652d44ac9d2208dabed36e86c04201ab7a",
   "pins" : [
     {
       "identity" : "fluidaudio",
@@ -7,6 +7,15 @@
       "location" : "https://github.com/FluidInference/FluidAudio.git",
       "state" : {
         "revision" : "313feb4bd692780a9a5b5fa9048fdb119486dde8"
+      }
+    },
+    {
+      "identity" : "sparkle",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/sparkle-project/Sparkle",
+      "state" : {
+        "revision" : "ab7d71291238df6e0492143b120c9b696a35f603",
+        "version" : "2.10.1"
       }
     }
   ],

@@ -9,6 +9,7 @@
 /* Begin PBXBuildFile section */
 		5E0000000000000000000016 /* FluidAudio in Frameworks */ = {isa = PBXBuildFile; productRef = 5E0000000000000000000014 /* FluidAudio */; };
 		5E0000000000000000000017 /* ShepotKit in Frameworks */ = {isa = PBXBuildFile; productRef = 5E0000000000000000000015 /* ShepotKit */; };
+		5E000000000000000000001B /* Sparkle in Frameworks */ = {isa = PBXBuildFile; productRef = 5E000000000000000000001A /* Sparkle */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -45,6 +46,7 @@
 			files = (
 				5E0000000000000000000016 /* FluidAudio in Frameworks */,
 				5E0000000000000000000017 /* ShepotKit in Frameworks */,
+				5E000000000000000000001B /* Sparkle in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -91,6 +93,7 @@
 			packageProductDependencies = (
 				5E0000000000000000000014 /* FluidAudio */,
 				5E0000000000000000000015 /* ShepotKit */,
+				5E000000000000000000001A /* Sparkle */,
 			);
 			productName = Shepot;
 			productReference = 5E0000000000000000000004 /* Shepot.app */;
@@ -124,6 +127,7 @@
 			packageReferences = (
 				5E0000000000000000000012 /* XCRemoteSwiftPackageReference "FluidAudio" */,
 				5E0000000000000000000013 /* XCLocalSwiftPackageReference "ShepotKit" */,
+				5E0000000000000000000019 /* XCRemoteSwiftPackageReference "Sparkle" */,
 			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = 5E0000000000000000000003 /* Products */;
@@ -312,6 +316,14 @@
 				revision = 313feb4bd692780a9a5b5fa9048fdb119486dde8;
 			};
 		};
+		5E0000000000000000000019 /* XCRemoteSwiftPackageReference "Sparkle" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/sparkle-project/Sparkle";
+			requirement = {
+				kind = exactVersion;
+				version = 2.10.1;
+			};
+		};
 /* End XCRemoteSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
@@ -324,6 +336,11 @@
 			isa = XCSwiftPackageProductDependency;
 			package = 5E0000000000000000000013 /* XCLocalSwiftPackageReference "ShepotKit" */;
 			productName = ShepotKit;
+		};
+		5E000000000000000000001A /* Sparkle */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 5E0000000000000000000019 /* XCRemoteSwiftPackageReference "Sparkle" */;
+			productName = Sparkle;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};

@@ -35,6 +35,7 @@ import IOKit
 import QuartzCore
 import Security
 import ServiceManagement
+import Sparkle
 import UniformTypeIdentifiers
 
 // MARK: - Constants
@@ -55,28 +56,13 @@ let ESCAPE_KEYCODE: CGKeyCode = 53
 let RETURN_KEYCODE: CGKeyCode = 36
 let ENTER_AFTER_INSERT_DELAY_NANOSECONDS: UInt64 = 120_000_000
 let MIN_CLIP_SECONDS: Double = 0.25
-let UPDATE_CHECK_FIRST_DELAY_SECONDS: TimeInterval = 30
-let UPDATE_CHECK_INTERVAL_SECONDS: TimeInterval = 6 * 3600  // 6h
-let UPDATE_REMIND_LATER_SECONDS: TimeInterval = 24 * 3600  // 24h
-let GITHUB_LATEST_RELEASE_URL = URL(string: "https://api.github.com/repos/kuziukov/shepot/releases/latest")!
 let GITHUB_REPOSITORY_PAGE = URL(string: "https://github.com/kuziukov/shepot")!
-let GITHUB_RELEASES_PAGE = URL(string: "https://github.com/kuziukov/shepot/releases/latest")!
-let GITHUB_UPDATE_MANIFEST_URL = URL(string: "https://raw.githubusercontent.com/kuziukov/shepot/main/update.json")!
-let UPDATE_ARCHIVE_MAX_BYTES = 64 * 1024 * 1024
-let HOMEBREW_CASK_TAP = "kuziukov/shepot"
-let HOMEBREW_CASK_TOKEN = "kuziukov/shepot/shepot"
-let HOMEBREW_CASK_INSTALLED_TOKEN = "shepot"
 let INSTALLED_APP_BUNDLE_PATH = "/Applications/Shepot.app"
 let AGENT_ARGUMENT = "--agent"
 let AGENT_LABEL = "com.kuziukov.shepot.agent"
 let APP_SUPPORT_DIR_NAME = "Shepot"
 let AGENT_STATUS_FILE_NAME = "AgentStatus.json"
 let CONTROL_PANEL_PID_FILE_NAME = "ControlPanel.pid"
-let UPDATE_HELPER_LOG_PATH = (NSHomeDirectory() as NSString)
-    .appendingPathComponent("Library/Logs/Shepot-update.log")
-let UPDATE_PROGRESS_ARGUMENT = "--update-progress"
-let UPDATE_PROGRESS_APP_PREFIX = "Shepot-update-progress-"
-let MAX_SKIPPED_UPDATE_VERSIONS = 20
 let MAX_CORRECTION_SYNC_PATH_BYTES = 4096
 let MAX_INPUT_DEVICE_PREFERENCE_BYTES = 512
 let DIAGNOSTICS_LOG_MAX_BYTES = 128 * 1024
@@ -99,6 +85,7 @@ let RECORDING_HUD_TRANSCRIBING_PHASE_SPEED: CGFloat = 10.2
 let HOTKEY_CAPTURE_BEGIN_NOTIFICATION = Notification.Name("com.kuziukov.shepot.hotkey-capture-begin")
 let HOTKEY_CAPTURE_END_NOTIFICATION = Notification.Name("com.kuziukov.shepot.hotkey-capture-end")
 let SETTINGS_CHANGED_NOTIFICATION = Notification.Name("com.kuziukov.shepot.settings-changed")
+let CHECK_FOR_UPDATES_NOTIFICATION = Notification.Name("com.kuziukov.shepot.check-for-updates")
 let HOTKEY_CAPTURE_FAILSAFE_SECONDS: TimeInterval = 45
 let HISTORY_HOTKEY_DEBOUNCE_SECONDS: TimeInterval = 0.25
 let DICTATION_ERROR_FLASH_SECONDS: TimeInterval = 1.5  // how long the menu-bar icon flags a dropped dictation before returning to idle
@@ -1025,119 +1012,6 @@ struct DictationLatencyMetrics: Equatable {
             "paste=\(pasteSucceeded ? "ok" : "failed")",
         ].joined(separator: " ")
     }
-}
-
-func normalizedStoredAppVersion(_ value: String) -> String? {
-    UpdateCheck.normalizedReleaseVersion(from: value)
-}
-
-func normalizedSkippedUpdateVersions(_ values: [String]) -> [String] {
-    var result: [String] = []
-    var seen = Set<String>()
-
-    for value in values.reversed() {
-        guard let version = UpdateCheck.normalizedReleaseVersion(from: value),
-              !seen.contains(version) else {
-            continue
-        }
-        seen.insert(version)
-        result.append(version)
-        if result.count == MAX_SKIPPED_UPDATE_VERSIONS { break }
-    }
-
-    return result.reversed()
-}
-
-enum UpdateCheckSource: String, Equatable {
-    case automatic
-    case manual
-    /// Check fired because the user re-enabled automatic update checks
-    /// in the settings menu — user-initiated like .manual but silent like
-    /// .automatic, so diagnostics record it as its own source.
-    case settingsToggle = "settings_toggle"
-
-    var diagnosticLabel: String {
-        switch self {
-        case .automatic: return "automatic"
-        case .manual: return "manual"
-        case .settingsToggle: return "settings toggle"
-        }
-    }
-}
-
-enum UpdateCheckResult: String, Equatable {
-    case failed = "failed"
-    case upToDate = "up_to_date"
-    case available = "available"
-    case skipped = "skipped"
-
-    var diagnosticLabel: String {
-        switch self {
-        case .failed: return "failed or unavailable"
-        case .upToDate: return "up to date"
-        case .available: return "update available"
-        case .skipped: return "skipped version available"
-        }
-    }
-}
-
-func updateCheckResult(for release: GitHubRelease?,
-                       currentVersion: String,
-                       skippedVersions: [String]) -> UpdateCheckResult {
-    guard let release else { return .failed }
-    guard isNewer(release.version, than: currentVersion) else { return .upToDate }
-    return skippedVersions.contains(release.version) ? .skipped : .available
-}
-
-func shouldSuppressUpdateForReminder(version: String,
-                                     reminderVersion: String?,
-                                     reminderUntil: Date?,
-                                     now: Date) -> Bool {
-    guard let reminderVersion,
-          let reminderUntil,
-          reminderVersion == version else {
-        return false
-    }
-    return now < reminderUntil
-}
-
-/// True when a fetched release makes a stored "Remind me later" pause
-/// stale: either the pause expired for the same version (it is about
-/// to be re-shown), or a NEWER release superseded the paused one.
-/// Without the newer-version case, pausing v0.3.0 and seeing v0.3.1
-/// ship within 24 h left diagnostics showing both "Pending update:
-/// v0.3.1" and "Reminder paused: v0.3.0 until …". An OLDER fetched
-/// version (e.g. a retracted release) keeps the pause.
-func shouldClearUpdateReminderPause(fetchedVersion: String, pausedVersion: String?) -> Bool {
-    guard let pausedVersion else { return false }
-    return fetchedVersion == pausedVersion || isNewer(fetchedVersion, than: pausedVersion)
-}
-
-/// Validates a persisted "Remind me later" expiry read back from
-/// UserDefaults. Non-Date values and dates further in the future than
-/// one full pause window are treated as corrupt and degrade to nil,
-/// so a tampered or clock-skewed value re-arms the reminder instead
-/// of suppressing updates indefinitely. Past dates pass through —
-/// an expired pause is legitimate state that the suppress logic and
-/// `shouldClearUpdateReminderPause` handle.
-func normalizedUpdateReminderPauseExpiry(storedValue value: Any?,
-                                         now: Date = Date(),
-                                         maxPauseSeconds: TimeInterval = UPDATE_REMIND_LATER_SECONDS) -> Date? {
-    guard let date = value as? Date else { return nil }
-    guard date.timeIntervalSince(now) <= maxPauseSeconds else { return nil }
-    return date
-}
-
-func updateCheckDiagnosticText(checkedAt: Date?,
-                               source: UpdateCheckSource?,
-                               result: UpdateCheckResult?,
-                               releaseVersion: String) -> String {
-    guard let checkedAt else { return "never" }
-    let timestamp = ISO8601DateFormatter().string(from: checkedAt)
-    let sourceText = source?.diagnosticLabel ?? "unknown source"
-    let resultText = result?.diagnosticLabel ?? "unknown result"
-    let versionText = releaseVersion.isEmpty ? "" : " (latest v\(releaseVersion))"
-    return "\(timestamp), \(sourceText), \(resultText)\(versionText)"
 }
 
 struct AudioInputDevice: Equatable {
@@ -2315,6 +2189,9 @@ struct AgentRuntimeState: Codable {
     var modelDownloadBytesPerSecond: Double?
     var modelDownloadEstimatedSecondsRemaining: Double?
     var modelDownloadProgressUpdatedAt: TimeInterval?
+    /// "version (build)" of the running agent; lets a freshly updated
+    /// control panel notice an agent still running the previous build.
+    var bundleVersion: String? = nil
 }
 
 enum AgentRuntimeStateStore {
@@ -2733,15 +2610,6 @@ final class Settings: @unchecked Sendable {
     private static let keyShowInMenuBar = "show_in_menu_bar"
     private static let keyInputDevice = "input_device"
     private static let keyAudioFileTranscriptionOutputDirectory = "audio_file_transcription_output_directory_v1"
-    private static let keyCheckForUpdates = "check_for_updates"
-    private static let keyLastUpdateCheckAt = "last_update_check_at"
-    private static let keyLastUpdateCheckSource = "last_update_check_source"
-    private static let keyLastUpdateCheckResult = "last_update_check_result"
-    private static let keyLastUpdateCheckVersion = "last_update_check_version"
-    private static let keyUpdateReminderPausedVersion = "update_reminder_paused_version"
-    private static let keyUpdateReminderPausedUntil = "update_reminder_paused_until"
-    private static let keyLastSeenVersion = "last_seen_version"
-    private static let keySkippedVersions = "skipped_versions"
     private static let keyTranscriptCorrections = "transcript_corrections"
     private static let keyTranscriptCorrectionsSyncFile = "transcript_corrections_sync_file"
     private static let keyDictationLanguage = "dictation_language"
@@ -3201,145 +3069,6 @@ final class Settings: @unchecked Sendable {
                 defaults.set(URL(fileURLWithPath: normalized, isDirectory: true)
                     .standardizedFileURL.path,
                              forKey: Self.keyAudioFileTranscriptionOutputDirectory)
-            }
-        }
-    }
-
-    var checkForUpdates: Bool {
-        get {
-            if defaults.object(forKey: Self.keyCheckForUpdates) == nil { return false }
-            return defaults.bool(forKey: Self.keyCheckForUpdates)
-        }
-        set { defaults.set(newValue, forKey: Self.keyCheckForUpdates) }
-    }
-
-    var lastUpdateCheckAt: Date? {
-        get { defaults.object(forKey: Self.keyLastUpdateCheckAt) as? Date }
-        set {
-            if let newValue {
-                defaults.set(newValue, forKey: Self.keyLastUpdateCheckAt)
-            } else {
-                defaults.removeObject(forKey: Self.keyLastUpdateCheckAt)
-            }
-        }
-    }
-
-    var lastUpdateCheckSource: UpdateCheckSource? {
-        get {
-            guard let raw = defaults.string(forKey: Self.keyLastUpdateCheckSource) else {
-                return nil
-            }
-            return UpdateCheckSource(rawValue: raw)
-        }
-        set {
-            if let newValue {
-                defaults.set(newValue.rawValue, forKey: Self.keyLastUpdateCheckSource)
-            } else {
-                defaults.removeObject(forKey: Self.keyLastUpdateCheckSource)
-            }
-        }
-    }
-
-    var lastUpdateCheckResult: UpdateCheckResult? {
-        get {
-            guard let raw = defaults.string(forKey: Self.keyLastUpdateCheckResult) else {
-                return nil
-            }
-            return UpdateCheckResult(rawValue: raw)
-        }
-        set {
-            if let newValue {
-                defaults.set(newValue.rawValue, forKey: Self.keyLastUpdateCheckResult)
-            } else {
-                defaults.removeObject(forKey: Self.keyLastUpdateCheckResult)
-            }
-        }
-    }
-
-    var lastUpdateCheckVersion: String {
-        get {
-            guard let raw = defaults.string(forKey: Self.keyLastUpdateCheckVersion),
-                  let normalized = normalizedStoredAppVersion(raw) else {
-                return ""
-            }
-            return normalized
-        }
-        set {
-            if let normalized = normalizedStoredAppVersion(newValue) {
-                defaults.set(normalized, forKey: Self.keyLastUpdateCheckVersion)
-            } else {
-                defaults.removeObject(forKey: Self.keyLastUpdateCheckVersion)
-            }
-        }
-    }
-
-    /// "Remind me later" pause state, persisted so a relaunch inside
-    /// the 24 h window does not re-prompt ~30 s after launch. Both
-    /// halves are validated independently and corrupt stored values
-    /// degrade to nil; ShepotApp treats a missing half as "no pause"
-    /// and clears the leftover at startup.
-    var updateReminderPausedVersion: String? {
-        get {
-            guard let raw = defaults.string(forKey: Self.keyUpdateReminderPausedVersion),
-                  let normalized = normalizedStoredAppVersion(raw) else {
-                return nil
-            }
-            return normalized
-        }
-        set {
-            if let newValue, let normalized = normalizedStoredAppVersion(newValue) {
-                defaults.set(normalized, forKey: Self.keyUpdateReminderPausedVersion)
-            } else {
-                defaults.removeObject(forKey: Self.keyUpdateReminderPausedVersion)
-            }
-        }
-    }
-
-    var updateReminderPausedUntil: Date? {
-        get {
-            normalizedUpdateReminderPauseExpiry(
-                storedValue: defaults.object(forKey: Self.keyUpdateReminderPausedUntil)
-            )
-        }
-        set {
-            if let newValue,
-               normalizedUpdateReminderPauseExpiry(storedValue: newValue) != nil {
-                defaults.set(newValue, forKey: Self.keyUpdateReminderPausedUntil)
-            } else {
-                defaults.removeObject(forKey: Self.keyUpdateReminderPausedUntil)
-            }
-        }
-    }
-
-    var lastSeenVersion: String {
-        get {
-            guard let raw = defaults.string(forKey: Self.keyLastSeenVersion),
-                  let normalized = normalizedStoredAppVersion(raw) else {
-                return ""
-            }
-            return normalized
-        }
-        set {
-            if let normalized = normalizedStoredAppVersion(newValue) {
-                defaults.set(normalized, forKey: Self.keyLastSeenVersion)
-            } else {
-                defaults.removeObject(forKey: Self.keyLastSeenVersion)
-            }
-        }
-    }
-
-    var skippedVersions: [String] {
-        get {
-            normalizedSkippedUpdateVersions(
-                (defaults.array(forKey: Self.keySkippedVersions) as? [String]) ?? []
-            )
-        }
-        set {
-            let versions = normalizedSkippedUpdateVersions(newValue)
-            if versions.isEmpty {
-                defaults.removeObject(forKey: Self.keySkippedVersions)
-            } else {
-                defaults.set(versions, forKey: Self.keySkippedVersions)
             }
         }
     }
@@ -8965,6 +8694,10 @@ func currentBundleBuild() -> String {
     Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "0"
 }
 
+func currentBundleVersionLabel() -> String {
+    "\(currentBundleVersion()) (\(currentBundleBuild()))"
+}
+
 struct AppMemoryUsage {
     let residentBytes: UInt64
     let physicalFootprintBytes: UInt64
@@ -9132,425 +8865,6 @@ private func sanitizedDiagnosticLogLine(_ line: String) -> String {
     return result.trimmingCharacters(in: .whitespaces)
 }
 
-func parseSemver(_ s: String) -> [Int] {
-    // Strip leading whitespace + 'v', split on '.', take leading
-    // digit run from each chunk. Tolerant by design; "" returns []
-    // which compares less than any real version.
-    let trimmed = s.trimmingCharacters(in: .whitespaces)
-        .drop(while: { $0 == "v" || $0 == "V" })
-    return trimmed.split(separator: ".").map { chunk in
-        var n = 0
-        var seen = false
-        for c in chunk {
-            guard let d = c.wholeNumberValue else { break }
-            let multiplied = n.multipliedReportingOverflow(by: 10)
-            if multiplied.overflow { return Int.max }
-            let added = multiplied.partialValue.addingReportingOverflow(d)
-            if added.overflow { return Int.max }
-            n = added.partialValue
-            seen = true
-        }
-        return seen ? n : 0
-    }
-}
-
-func isNewer(_ candidate: String, than current: String) -> Bool {
-    let a = parseSemver(candidate)
-    let b = parseSemver(current)
-    for i in 0..<max(a.count, b.count) {
-        let x = i < a.count ? a[i] : 0
-        let y = i < b.count ? b[i] : 0
-        if x != y { return x > y }
-    }
-    return false
-}
-
-// MARK: - Update check
-//
-// Hits the GitHub Releases API once at boot + every 6 h. Users can
-// also force the same lookup from the menu. When a newer version is
-// found AND it's not in the user's skipped list, a submenu inserts
-// itself at the top of the menu: What's new / Update now / Remind me
-// in 24 hours / Skip vX.Y.Z.
-
-struct GitHubRelease: Sendable, Equatable {
-    let tagName: String      // 'v0.1.7'
-    let version: String      // '0.1.7' (no v)
-    let body: String         // release notes, raw markdown
-    let htmlURL: String
-}
-
-private struct GitHubReleaseResponse: Decodable {
-    let tagName: String
-    let body: String?
-    let htmlURL: String?
-
-    enum CodingKeys: String, CodingKey {
-        case tagName = "tag_name"
-        case body
-        case htmlURL = "html_url"
-    }
-}
-
-/// Why an update check failed. Carried as a value (not a string) so
-/// the manual-check alert can explain the actual problem instead of
-/// blaming the network for everything; automatic ticks ignore it and
-/// stay silent.
-enum UpdateCheckFailure: Error, Equatable, Sendable {
-    /// The HTTPS request itself failed (offline, DNS, timeout).
-    case network
-    /// GitHub answered with a non-2xx status (403 → likely API rate
-    /// limiting).
-    case httpStatus(Int)
-    /// A response arrived but was oversized, malformed, or carried an
-    /// unusable tag.
-    case unexpectedResponse
-}
-
-/// User-facing explanation for a failed *manual* update check. Only
-/// the alert behind "Check for Updates…" uses this — automatic and
-/// settings-toggle checks never alert.
-func manualUpdateCheckFailureText(_ failure: UpdateCheckFailure) -> String {
-    switch failure {
-    case .network:
-        return "Shepot couldn't reach GitHub. Check your internet connection and try again."
-    case .httpStatus(403):
-        return "GitHub declined the update check (HTTP 403). This is usually temporary rate limiting — try again in a few minutes."
-    case .httpStatus(let code):
-        return "GitHub returned an error (HTTP \(code)). Try again later."
-    case .unexpectedResponse:
-        return "GitHub returned a response Shepot couldn't read. Try again later, or check the releases page on GitHub directly."
-    }
-}
-
-enum UpdateCheck {
-    private static let githubReleaseURLPathPrefix = "/kuziukov/shepot/releases/tag/"
-    static let maxReleaseResponseBytes = 512 * 1024
-
-    static func fetchLatest() async -> Result<GitHubRelease, UpdateCheckFailure> {
-        var req = URLRequest(url: GITHUB_LATEST_RELEASE_URL)
-        req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
-        // The privacy docs promise exactly this fixed token — no
-        // version, device, or user identifiers. Must stay in sync with
-        // docs/privacy/network-calls.json.
-        req.setValue("shepot-update-check", forHTTPHeaderField: "User-Agent")
-        req.timeoutInterval = 10
-        let config = URLSessionConfiguration.ephemeral
-        config.requestCachePolicy = .reloadIgnoringLocalCacheData
-        config.urlCache = nil
-        config.timeoutIntervalForRequest = 10
-        config.timeoutIntervalForResource = 10
-        let session = URLSession(configuration: config)
-        defer { session.finishTasksAndInvalidate() }
-
-        do {
-            let (data, response) = try await session.data(for: req)
-            return parseLatest(data: data, response: response)
-        } catch {
-            return .failure(.network)
-        }
-    }
-
-    static func parseLatest(data: Data, response: URLResponse) -> Result<GitHubRelease, UpdateCheckFailure> {
-        guard let http = response as? HTTPURLResponse else {
-            return .failure(.unexpectedResponse)
-        }
-        guard (200..<300).contains(http.statusCode) else {
-            return .failure(.httpStatus(http.statusCode))
-        }
-        guard data.count <= maxReleaseResponseBytes,
-              let payload = try? JSONDecoder().decode(GitHubReleaseResponse.self, from: data) else {
-            return .failure(.unexpectedResponse)
-        }
-
-        let tag = payload.tagName.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let version = normalizedReleaseVersion(from: tag) else {
-            return .failure(.unexpectedResponse)
-        }
-
-        return .success(GitHubRelease(
-            tagName: tag,
-            version: version,
-            body: payload.body ?? "",
-            htmlURL: sanitizedReleaseURL(payload.htmlURL, expectedTag: tag)
-        ))
-    }
-
-    static func normalizedReleaseVersion(from tag: String) -> String? {
-        var version = tag.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let first = version.first, first == "v" || first == "V" {
-            version.removeFirst()
-        }
-
-        let parts = version.split(separator: ".", omittingEmptySubsequences: false)
-        guard parts.count == 3 else { return nil }
-        for part in parts {
-            guard !part.isEmpty,
-                  part.allSatisfy({ ("0"..."9").contains($0) }),
-                  part == "0" || !part.hasPrefix("0"),
-                  Int(part) != nil else {
-                return nil
-            }
-        }
-        return parts.joined(separator: ".")
-    }
-
-    static func sanitizedReleaseURL(_ value: String?, expectedTag: String) -> String {
-        guard let value else { return GITHUB_RELEASES_PAGE.absoluteString }
-        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let components = URLComponents(string: trimmed),
-              components.scheme == "https",
-              components.host == "github.com",
-              components.user == nil,
-              components.password == nil,
-              components.query == nil,
-              components.fragment == nil,
-              components.path == "\(githubReleaseURLPathPrefix)\(expectedTag)" else {
-            return GITHUB_RELEASES_PAGE.absoluteString
-        }
-        return trimmed
-    }
-}
-
-struct ShepotUpdateManifest: Decodable, Equatable, Sendable {
-    let version: String
-    let sha256: String
-}
-
-struct PreparedShepotUpdate: Sendable {
-    let version: String
-    let workDirectory: URL
-    let stagedAppURL: URL
-}
-
-enum ShepotUpdateInstallerError: LocalizedError, Equatable, Sendable {
-    case network
-    case httpStatus(Int)
-    case invalidManifest
-    case manifestVersionMismatch(expected: String, actual: String)
-    case archiveTooLarge
-    case checksumMismatch
-    case extractionFailed(String)
-    case invalidBundle(String)
-    case appNotWritable
-    case signingIdentityChanged
-
-    var errorDescription: String? { message(language: .russian) }
-
-    func message(language: InterfaceLanguage) -> String {
-        if language == .english {
-            switch self {
-            case .network:
-                return "The update could not be downloaded. Check your internet connection."
-            case .httpStatus(let code):
-                return "The update server returned HTTP \(code)."
-            case .invalidManifest:
-                return "The update manifest is damaged or has an unknown format."
-            case .manifestVersionMismatch(let expected, let actual):
-                return "GitHub reports version \(expected), but the manifest reports \(actual). The update was stopped."
-            case .archiveTooLarge:
-                return "The update archive exceeds the allowed size."
-            case .checksumMismatch:
-                return "The archive checksum did not match. The application was not replaced."
-            case .extractionFailed(let detail):
-                return "The update could not be extracted: \(detail)"
-            case .invalidBundle(let detail):
-                return "The new application failed verification: \(detail)"
-            case .appNotWritable:
-                return "Shepot cannot replace the application in Applications. Run the regular installer once."
-            case .signingIdentityChanged:
-                return "The update changes the app's signing identity and may invalidate macOS permissions. The installed app was kept."
-            }
-        }
-        switch self {
-        case .network:
-            return "Не удалось скачать обновление. Проверьте подключение к интернету."
-        case .httpStatus(let code):
-            return "Сервер обновлений вернул ошибку HTTP \(code)."
-        case .invalidManifest:
-            return "Манифест обновления повреждён или имеет неизвестный формат."
-        case .manifestVersionMismatch(let expected, let actual):
-            return "GitHub сообщает о версии \(expected), а манифест — о версии \(actual). Обновление остановлено."
-        case .archiveTooLarge:
-            return "Архив обновления превышает допустимый размер."
-        case .checksumMismatch:
-            return "Контрольная сумма архива не совпала. Приложение не будет заменено."
-        case .extractionFailed(let detail):
-            return "Не удалось распаковать обновление: \(detail)"
-        case .invalidBundle(let detail):
-            return "Проверка нового приложения не пройдена: \(detail)"
-        case .appNotWritable:
-            return "Shepot не может заменить приложение в папке Applications. Запустите обычный установщик один раз."
-        case .signingIdentityChanged:
-            return "Обновление меняет подпись приложения и может сбросить разрешения macOS. Текущая версия сохранена."
-        }
-    }
-}
-
-enum ShepotUpdateInstaller {
-    private static let manifestMaxBytes = 16 * 1024
-
-    static func fetchManifest(expectedVersion: String) async throws -> ShepotUpdateManifest {
-        var request = URLRequest(url: GITHUB_UPDATE_MANIFEST_URL)
-        request.setValue("shepot-in-app-update", forHTTPHeaderField: "User-Agent")
-        request.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
-        request.timeoutInterval = 15
-        let (data, response) = try await fetch(request: request, maxBytes: manifestMaxBytes)
-        guard (200..<300).contains(response.statusCode) else {
-            throw ShepotUpdateInstallerError.httpStatus(response.statusCode)
-        }
-        return try parseManifest(data, expectedVersion: expectedVersion)
-    }
-
-    static func parseManifest(_ data: Data,
-                              expectedVersion: String) throws -> ShepotUpdateManifest {
-        guard let manifest = try? JSONDecoder().decode(ShepotUpdateManifest.self, from: data),
-              UpdateCheck.normalizedReleaseVersion(from: manifest.version) == manifest.version,
-              manifest.sha256.count == 64,
-              manifest.sha256.allSatisfy({ $0.isHexDigit }) else {
-            throw ShepotUpdateInstallerError.invalidManifest
-        }
-        guard manifest.version == expectedVersion else {
-            throw ShepotUpdateInstallerError.manifestVersionMismatch(
-                expected: expectedVersion,
-                actual: manifest.version
-            )
-        }
-        return manifest
-    }
-
-    static func prepare(manifest: ShepotUpdateManifest) async throws -> PreparedShepotUpdate {
-        guard appCanBeReplaced(at: Bundle.main.bundleURL) else {
-            throw ShepotUpdateInstallerError.appNotWritable
-        }
-
-        let archiveURL = URL(string: "https://github.com/kuziukov/shepot/releases/download/v\(manifest.version)/Shepot.zip")!
-        var request = URLRequest(url: archiveURL)
-        request.setValue("shepot-in-app-update", forHTTPHeaderField: "User-Agent")
-        request.timeoutInterval = 60
-        let (archiveData, response) = try await fetch(request: request,
-                                                      maxBytes: UPDATE_ARCHIVE_MAX_BYTES)
-        guard (200..<300).contains(response.statusCode) else {
-            throw ShepotUpdateInstallerError.httpStatus(response.statusCode)
-        }
-
-        var hasher = SHA256()
-        hasher.update(data: archiveData)
-        let digest = hasher.finalize().map { String(format: "%02x", $0) }.joined()
-        guard digest.caseInsensitiveCompare(manifest.sha256) == .orderedSame else {
-            throw ShepotUpdateInstallerError.checksumMismatch
-        }
-
-        let workDirectory = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
-            .appendingPathComponent("Shepot-update-\(UUID().uuidString)", isDirectory: true)
-        let archiveFile = workDirectory.appendingPathComponent("Shepot.zip")
-        let extractedDirectory = workDirectory.appendingPathComponent("release", isDirectory: true)
-        do {
-            try FileManager.default.createDirectory(at: extractedDirectory,
-                                                    withIntermediateDirectories: true,
-                                                    attributes: [.posixPermissions: 0o700])
-            try archiveData.write(to: archiveFile, options: [.atomic])
-        } catch {
-            try? FileManager.default.removeItem(at: workDirectory)
-            throw ShepotUpdateInstallerError.extractionFailed(error.localizedDescription)
-        }
-
-        let extraction = await Task.detached(priority: .userInitiated) {
-            ShepotAgentService.run("/usr/bin/ditto",
-                                         ["-x", "-k", archiveFile.path, extractedDirectory.path])
-        }.value
-        guard extraction.status == 0 else {
-            try? FileManager.default.removeItem(at: workDirectory)
-            throw ShepotUpdateInstallerError.extractionFailed(extraction.output)
-        }
-
-        let stagedAppURL = extractedDirectory.appendingPathComponent("Shepot.app",
-                                                                      isDirectory: true)
-        do {
-            try validateApp(at: stagedAppURL, expectedVersion: manifest.version)
-            try UpdateSigning.validateUpgrade(from: Bundle.main.bundleURL, to: stagedAppURL)
-        } catch let error as ShepotUpdateInstallerError {
-            try? FileManager.default.removeItem(at: workDirectory)
-            throw error
-        } catch {
-            try? FileManager.default.removeItem(at: workDirectory)
-            throw ShepotUpdateInstallerError.invalidBundle(error.localizedDescription)
-        }
-        return PreparedShepotUpdate(version: manifest.version,
-                                          workDirectory: workDirectory,
-                                          stagedAppURL: stagedAppURL)
-    }
-
-    static func appCanBeReplaced(at appURL: URL) -> Bool {
-        let fileManager = FileManager.default
-        guard appURL.pathExtension == "app",
-              fileManager.fileExists(atPath: appURL.path) else { return false }
-        return fileManager.isWritableFile(atPath: appURL.path)
-            && fileManager.isWritableFile(atPath: appURL.deletingLastPathComponent().path)
-    }
-
-    static func validateApp(at appURL: URL, expectedVersion: String) throws {
-        let fileManager = FileManager.default
-        let infoURL = appURL.appendingPathComponent("Contents/Info.plist")
-        let executableURL = appURL.appendingPathComponent("Contents/MacOS/Shepot")
-        guard appURL.lastPathComponent == "Shepot.app",
-              fileManager.fileExists(atPath: infoURL.path),
-              fileManager.isExecutableFile(atPath: executableURL.path),
-              let infoData = try? Data(contentsOf: infoURL),
-              let info = try? PropertyListSerialization.propertyList(from: infoData,
-                                                                     format: nil) as? [String: Any],
-              info["CFBundleIdentifier"] as? String == "com.kuziukov.shepot",
-              info["CFBundleShortVersionString"] as? String == expectedVersion else {
-            throw ShepotUpdateInstallerError.invalidBundle("неверный идентификатор или версия")
-        }
-
-        if let enumerator = fileManager.enumerator(at: appURL,
-                                                   includingPropertiesForKeys: [.isSymbolicLinkKey],
-                                                   options: []) {
-            for case let itemURL as URL in enumerator {
-                if (try? itemURL.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == true {
-                    throw ShepotUpdateInstallerError.invalidBundle("архив содержит символическую ссылку")
-                }
-            }
-        }
-
-        let signature = ShepotAgentService.run("/usr/bin/codesign",
-                                                      ["--verify", "--deep", "--strict", appURL.path])
-        guard signature.status == 0 else {
-            throw ShepotUpdateInstallerError.invalidBundle("codesign: \(signature.output)")
-        }
-    }
-
-    private static func fetch(request: URLRequest,
-                              maxBytes: Int) async throws -> (Data, HTTPURLResponse) {
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
-        configuration.urlCache = nil
-        configuration.timeoutIntervalForRequest = request.timeoutInterval
-        configuration.timeoutIntervalForResource = request.timeoutInterval
-        let session = URLSession(configuration: configuration)
-        defer { session.finishTasksAndInvalidate() }
-        do {
-            let (data, response) = try await session.data(for: request)
-            guard let http = response as? HTTPURLResponse else {
-                throw ShepotUpdateInstallerError.network
-            }
-            guard data.count <= maxBytes else {
-                throw ShepotUpdateInstallerError.archiveTooLarge
-            }
-            return (data, http)
-        } catch let error as ShepotUpdateInstallerError {
-            throw error
-        } catch {
-            throw ShepotUpdateInstallerError.network
-        }
-    }
-}
-
-func shellSingleQuoted(_ value: String) -> String {
-    "'\(value.replacingOccurrences(of: "'", with: "'\"'\"'"))'"
-}
-
 private func sanitizedEnvironmentValue(_ value: String?) -> String? {
     guard let value,
           !value.isEmpty,
@@ -9586,452 +8900,6 @@ private func trustedProcessEnvironment(path: String,
 
 private func systemToolProcessEnvironment(current: [String: String] = ProcessInfo.processInfo.environment) -> [String: String] {
     trustedProcessEnvironment(path: "/usr/bin:/bin:/usr/sbin:/sbin", current: current)
-}
-
-private func updateProcessEnvironment(current: [String: String] = ProcessInfo.processInfo.environment) -> [String: String] {
-    trustedProcessEnvironment(path: "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
-                              current: current)
-}
-
-func updateHelperScript(pid: pid_t,
-                        brewPath: String,
-                        targetVersion: String,
-                        statePath: String,
-                        appPath: String = INSTALLED_APP_BUNDLE_PATH,
-                        releasesPageURL: String = GITHUB_RELEASES_PAGE.absoluteString) -> String {
-    #"""
-    #!/bin/bash
-    set -u
-    umask 077
-
-    SCRIPT_PATH="$0"
-    BREW=\#(shellSingleQuoted(brewPath))
-    TARGET_VERSION=\#(shellSingleQuoted(targetVersion))
-    STATE_PATH=\#(shellSingleQuoted(statePath))
-    APP_PATH=\#(shellSingleQuoted(appPath))
-    RELEASES_PAGE=\#(shellSingleQuoted(releasesPageURL))
-    SHEPOT_PID=\#(pid)
-    CASK_TAP=\#(shellSingleQuoted(HOMEBREW_CASK_TAP))
-    CASK_TOKEN=\#(shellSingleQuoted(HOMEBREW_CASK_TOKEN))
-    CASK_INSTALLED_TOKEN=\#(shellSingleQuoted(HOMEBREW_CASK_INSTALLED_TOKEN))
-    INFO_PLIST="$APP_PATH/Contents/Info.plist"
-    APP_DIR="$(/usr/bin/dirname "$APP_PATH")"
-
-    cleanup() {
-        if [ -n "${SCRIPT_PATH:-}" ]; then
-            /bin/rm -f "$SCRIPT_PATH" 2>/dev/null || true
-        fi
-    }
-    trap cleanup EXIT
-
-    timestamp() {
-        /bin/date -u '+%Y-%m-%dT%H:%M:%SZ'
-    }
-
-    log() {
-        printf '[%s] %s\n' "$(timestamp)" "$*"
-    }
-
-    state() {
-        local phase="$1"
-        local message="$2"
-        local tmp
-        log "$message"
-        [ -n "$STATE_PATH" ] || return 0
-        tmp="${STATE_PATH}.$$"
-        if printf '%s\t%s\n' "$phase" "$message" >"$tmp"; then
-            /bin/chmod 600 "$tmp" 2>/dev/null || true
-            /bin/mv -f "$tmp" "$STATE_PATH" 2>/dev/null || true
-        else
-            /bin/rm -f "$tmp" 2>/dev/null || true
-        fi
-    }
-
-    fail() {
-        state "failed" "$*"
-        /usr/bin/open "$RELEASES_PAGE"
-        exit 1
-    }
-
-    app_version() {
-        /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$INFO_PLIST" 2>/dev/null || true
-    }
-
-    version_at_least() {
-        /usr/bin/awk -v actual="$1" -v target="$2" '
-            BEGIN {
-                actual_count = split(actual, actual_parts, ".")
-                target_count = split(target, target_parts, ".")
-                for (i = 1; i <= 4; i++) {
-                    actual_part = i <= actual_count ? actual_parts[i] : "0"
-                    target_part = i <= target_count ? target_parts[i] : "0"
-                    sub(/[^0-9].*$/, "", actual_part)
-                    sub(/[^0-9].*$/, "", target_part)
-                    actual_number = actual_part == "" ? 0 : actual_part + 0
-                    target_number = target_part == "" ? 0 : target_part + 0
-                    if (actual_number > target_number) { exit 0 }
-                    if (actual_number < target_number) { exit 1 }
-                }
-                exit 0
-            }'
-    }
-
-    run_brew() {
-        log "Running: $BREW $*"
-        "$BREW" "$@"
-    }
-
-    wait_for_shepot_exit() {
-        for _ in {1..60}; do
-            if ! kill -0 "$SHEPOT_PID" 2>/dev/null; then
-                return 0
-            fi
-            sleep 0.5
-        done
-
-        log "Shepot was still running after 30s; sending TERM before updating."
-        kill -TERM "$SHEPOT_PID" 2>/dev/null || true
-        for _ in {1..20}; do
-            if ! kill -0 "$SHEPOT_PID" 2>/dev/null; then
-                return 0
-            fi
-            sleep 0.5
-        done
-
-        fail "Shepot did not quit, so the app bundle was not touched."
-    }
-
-    installed_target_version() {
-        local installed
-        installed="$(app_version)"
-        log "Installed app version: ${installed:-unknown}"
-        [ -n "$installed" ] && version_at_least "$installed" "$TARGET_VERSION"
-    }
-
-    {
-        echo "[$(timestamp)] Shepot update starting"
-        echo "Target version: $TARGET_VERSION"
-        echo "Current installed version: $(app_version)"
-        echo "Brew: $BREW"
-        echo "Cask tap: $CASK_TAP"
-        echo "Cask: $CASK_TOKEN"
-        echo "Installed cask name: $CASK_INSTALLED_TOKEN"
-        echo "App: $APP_PATH"
-    }
-
-    state "preparing" "Preparing Homebrew for Shepot v$TARGET_VERSION..."
-
-    if ! run_brew tap "$CASK_TAP"; then
-        fail "brew tap failed; leaving the existing app in place."
-    fi
-
-    state "checking" "Checking Homebrew metadata..."
-    if ! run_brew update --force; then
-        fail "brew update failed; leaving the existing app in place."
-    fi
-
-    state "downloading" "Downloading Shepot v$TARGET_VERSION..."
-    if ! run_brew fetch --cask --force "$CASK_TOKEN"; then
-        fail "brew cask fetch failed; leaving the existing app in place."
-    fi
-
-    state "installing" "Installing Shepot v$TARGET_VERSION..."
-    wait_for_shepot_exit
-
-    if ! run_brew upgrade --cask --force --appdir="$APP_DIR" "$CASK_TOKEN"; then
-        fail "brew cask upgrade failed; leaving the existing app in place."
-    fi
-
-    state "verifying" "Verifying the installed app..."
-    if ! installed_target_version; then
-        log "brew upgrade completed without installing v$TARGET_VERSION; forcing qualified cask reinstall."
-        state "installing" "Reinstalling Shepot v$TARGET_VERSION..."
-        if ! run_brew update --force; then
-            fail "brew update failed before reinstall; leaving the existing app in place."
-        fi
-        if ! run_brew reinstall --cask --force --appdir="$APP_DIR" "$CASK_TOKEN"; then
-            fail "brew cask reinstall failed; leaving the existing app in place."
-        fi
-    fi
-
-    if ! installed_target_version; then
-        fail "Expected Shepot v$TARGET_VERSION or newer after update, but the installed app is still $(app_version)."
-    fi
-
-    state "relaunching" "Update complete. Reopening Shepot..."
-    sleep 2
-    /usr/bin/open "$APP_PATH"
-    state "complete" "Shepot v$TARGET_VERSION is installed."
-    """#
-}
-
-func shepotDirectUpdateHelperScript(pid: pid_t,
-                                           targetVersion: String,
-                                           statePath: String,
-                                           stagedAppPath: String,
-                                           workDirectory: String,
-                                           backupAppPath: String,
-                                           appPath: String,
-                                           language: InterfaceLanguage,
-                                           agentLabel: String = AGENT_LABEL,
-                                           relaunch: Bool = true) -> String {
-    let preparing = localizedText("Подготавливаю замену приложения…",
-                                  "Preparing to replace the application…",
-                                  language: language)
-    let installing = localizedText("Устанавливаю Shepot v\(targetVersion)…",
-                                    "Installing Shepot v\(targetVersion)…",
-                                    language: language)
-    let verifying = localizedText("Проверяю установленную версию…",
-                                   "Verifying the installed version…",
-                                   language: language)
-    let relaunching = localizedText("Обновление готово. Запускаю Shepot…",
-                                    "Update complete. Reopening Shepot…",
-                                    language: language)
-    let complete = localizedText("Shepot v\(targetVersion) установлена.",
-                                  "Shepot v\(targetVersion) is installed.",
-                                  language: language)
-    let failed = localizedText("Обновление не установлено. Предыдущая версия восстановлена.",
-                                "The update was not installed. The previous version was restored.",
-                                language: language)
-
-    return #"""
-    #!/bin/bash
-    set -u
-    umask 077
-
-    SCRIPT_PATH="$0"
-    PANEL_PID=\#(pid)
-    TARGET_VERSION=\#(shellSingleQuoted(targetVersion))
-    STATE_PATH=\#(shellSingleQuoted(statePath))
-    STAGED_APP=\#(shellSingleQuoted(stagedAppPath))
-    WORK_DIR=\#(shellSingleQuoted(workDirectory))
-    BACKUP_APP=\#(shellSingleQuoted(backupAppPath))
-    APP_PATH=\#(shellSingleQuoted(appPath))
-    SHOULD_RELAUNCH=\#(relaunch ? "1" : "0")
-    APP_PARENT="$(/usr/bin/dirname "$APP_PATH")"
-    INFO_PLIST="$APP_PATH/Contents/Info.plist"
-    SERVICE_LABEL=\#(shellSingleQuoted(agentLabel))
-    SERVICE="gui/$(/usr/bin/id -u)/$SERVICE_LABEL"
-
-    timestamp() {
-        /bin/date -u '+%Y-%m-%dT%H:%M:%SZ'
-    }
-
-    log() {
-        printf '[%s] %s\n' "$(timestamp)" "$*"
-    }
-
-    state() {
-        local phase="$1"
-        local message="$2"
-        local tmp="${STATE_PATH}.$$"
-        log "$message"
-        if printf '%s\t%s\n' "$phase" "$message" >"$tmp"; then
-            /bin/chmod 600 "$tmp" 2>/dev/null || true
-            /bin/mv -f "$tmp" "$STATE_PATH" 2>/dev/null || true
-        else
-            /bin/rm -f "$tmp" 2>/dev/null || true
-        fi
-    }
-
-    cleanup() {
-        /bin/rm -rf "$WORK_DIR" 2>/dev/null || true
-        /bin/rm -f "$SCRIPT_PATH" 2>/dev/null || true
-    }
-    trap cleanup EXIT
-
-    wait_for_panel_exit() {
-        for _ in {1..40}; do
-            if ! /bin/kill -0 "$PANEL_PID" 2>/dev/null; then
-                return 0
-            fi
-            /bin/sleep 0.25
-        done
-        /bin/kill -TERM "$PANEL_PID" 2>/dev/null || true
-        /bin/sleep 1
-        ! /bin/kill -0 "$PANEL_PID" 2>/dev/null
-    }
-
-    verify_app() {
-        [ -x "$APP_PATH/Contents/MacOS/Shepot" ] || return 1
-        [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$INFO_PLIST" 2>/dev/null)" = "com.kuziukov.shepot" ] || return 1
-        [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$INFO_PLIST" 2>/dev/null)" = "$TARGET_VERSION" ] || return 1
-        /usr/bin/codesign --verify --deep --strict "$APP_PATH"
-    }
-
-    rollback() {
-        log "Rolling back the application bundle."
-        if [ -d "$BACKUP_APP" ]; then
-            /bin/rm -rf "$APP_PATH" 2>/dev/null || true
-            /bin/mv "$BACKUP_APP" "$APP_PATH" 2>/dev/null || true
-        fi
-        state "failed" \#(shellSingleQuoted(failed))
-        if [ "$SHOULD_RELAUNCH" = "1" ] && [ -d "$APP_PATH" ]; then
-            /usr/bin/open "$APP_PATH" 2>/dev/null || true
-        fi
-        exit 1
-    }
-
-    state "preparing" \#(shellSingleQuoted(preparing))
-    [ -d "$STAGED_APP" ] || rollback
-    [ -d "$APP_PATH" ] || rollback
-    [ ! -e "$BACKUP_APP" ] || rollback
-    [ -w "$APP_PATH" ] && [ -w "$APP_PARENT" ] || rollback
-    # Recheck immediately before replacement, not just at download time.
-    /usr/bin/codesign --verify --deep --strict "$APP_PATH" || rollback
-    SIGNING_DETAILS="$(/usr/bin/codesign -dv "$APP_PATH" 2>&1)" || rollback
-    if ! printf '%s\n' "$SIGNING_DETAILS" | /usr/bin/grep -q '^Signature=adhoc$'; then
-        REQUIREMENT="$(/usr/bin/codesign -d -r- "$APP_PATH" 2>&1 | /usr/bin/sed -n 's/^designated => //p')"
-        [ -n "$REQUIREMENT" ] || rollback
-        /usr/bin/codesign --verify --deep --strict "-R=$REQUIREMENT" "$STAGED_APP" || rollback
-    fi
-    wait_for_panel_exit || rollback
-
-    /bin/launchctl bootout "$SERVICE" >/dev/null 2>&1 || true
-    /usr/bin/pkill -f "$APP_PATH/Contents/MacOS/Shepot --agent" >/dev/null 2>&1 || true
-
-    state "installing" \#(shellSingleQuoted(installing))
-    /bin/mv "$APP_PATH" "$BACKUP_APP" || rollback
-    /usr/bin/ditto "$STAGED_APP" "$APP_PATH" || rollback
-
-    state "verifying" \#(shellSingleQuoted(verifying))
-    verify_app || rollback
-
-    /bin/rm -rf "$BACKUP_APP" || true
-    state "relaunching" \#(shellSingleQuoted(relaunching))
-    if [ "$SHOULD_RELAUNCH" = "1" ]; then
-        /usr/bin/open "$APP_PATH" || rollback
-    fi
-    /bin/sleep 2
-    state "complete" \#(shellSingleQuoted(complete))
-    """#
-}
-
-private func writePrivateUpdateHelperScript(_ script: String,
-                                            directory: String = NSTemporaryDirectory(),
-                                            fileName: String? = nil) throws -> String {
-    guard !directory.isEmpty else { throw posixError(EINVAL) }
-    let leafName = fileName ?? "shepot-update-\(UUID().uuidString).sh"
-    guard !leafName.isEmpty,
-          (leafName as NSString).lastPathComponent == leafName else {
-        throw posixError(EINVAL)
-    }
-
-    let path = (directory as NSString).appendingPathComponent(leafName)
-    let flags = O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW
-    let fd = Darwin.open(path, flags, PRIVATE_HELPER_FILE_MODE)
-    guard fd >= 0 else { throw currentPOSIXError() }
-
-    var closed = false
-    var removeOnFailure = true
-    do {
-        try validateSingleLinkRegularFileDescriptor(fd)
-        guard Darwin.fchmod(fd, PRIVATE_HELPER_FILE_MODE) == 0 else {
-            throw currentPOSIXError()
-        }
-        try writeAllData(Data(script.utf8), to: fd)
-        try validateSingleLinkRegularFileDescriptor(fd)
-
-        let closeStatus = Darwin.close(fd)
-        closed = true
-        guard closeStatus == 0 else { throw currentPOSIXError() }
-
-        removeOnFailure = false
-        return path
-    } catch {
-        if !closed { _ = Darwin.close(fd) }
-        if removeOnFailure { _ = Darwin.unlink(path) }
-        throw error
-    }
-}
-
-private struct PrivateOutputFile {
-    let path: String
-    let handle: FileHandle
-}
-
-private func openPrivateUpdateHelperLog(preferredPath: String = UPDATE_HELPER_LOG_PATH,
-                                        fallbackDirectory: String = NSTemporaryDirectory()) throws -> PrivateOutputFile {
-    do {
-        let fd = try openPrivateOutputFileDescriptor(atPath: preferredPath,
-                                                     exclusive: false,
-                                                     removeOnFailure: false)
-        return PrivateOutputFile(path: preferredPath,
-                                 handle: FileHandle(fileDescriptor: fd, closeOnDealloc: true))
-    } catch {
-        let fallbackPath = (fallbackDirectory as NSString)
-            .appendingPathComponent("shepot-update-\(UUID().uuidString).log")
-        let fd = try openPrivateOutputFileDescriptor(atPath: fallbackPath,
-                                                     exclusive: true,
-                                                     removeOnFailure: true)
-        return PrivateOutputFile(path: fallbackPath,
-                                 handle: FileHandle(fileDescriptor: fd, closeOnDealloc: true))
-    }
-}
-
-private func createPrivateUpdateProgressStateFile(directory: String = NSTemporaryDirectory()) throws -> String {
-    let path = (directory as NSString)
-        .appendingPathComponent("\(UPDATE_PROGRESS_APP_PREFIX)\(UUID().uuidString).state")
-    let fd = try openPrivateOutputFileDescriptor(atPath: path,
-                                                 exclusive: true,
-                                                 removeOnFailure: true)
-    do {
-        try writeAllData(Data("starting\tStarting update...\n".utf8), to: fd)
-        guard Darwin.close(fd) == 0 else { throw currentPOSIXError() }
-        return path
-    } catch {
-        _ = Darwin.close(fd)
-        _ = Darwin.unlink(path)
-        throw error
-    }
-}
-
-private func writePrivateUpdateProgressState(phase: String,
-                                             message: String,
-                                             to path: String) throws {
-    let safePhase = phase.replacingOccurrences(of: "\t", with: " ")
-        .replacingOccurrences(of: "\n", with: " ")
-    let safeMessage = message.replacingOccurrences(of: "\t", with: " ")
-        .replacingOccurrences(of: "\n", with: " ")
-    let fd = try openPrivateOutputFileDescriptor(atPath: path,
-                                                 exclusive: false,
-                                                 removeOnFailure: false)
-    do {
-        try writeAllData(Data("\(safePhase)\t\(safeMessage)\n".utf8), to: fd)
-        guard Darwin.close(fd) == 0 else { throw currentPOSIXError() }
-    } catch {
-        _ = Darwin.close(fd)
-        throw error
-    }
-}
-
-private func openPrivateOutputFileDescriptor(atPath path: String,
-                                             exclusive: Bool,
-                                             removeOnFailure: Bool) throws -> Int32 {
-    let url = URL(fileURLWithPath: path)
-    try FileManager.default.createDirectory(at: url.deletingLastPathComponent(),
-                                            withIntermediateDirectories: true)
-
-    var flags = O_WRONLY | O_CREAT | O_NOFOLLOW
-    if exclusive { flags |= O_EXCL }
-
-    let fd = Darwin.open(path, flags, PRIVATE_LOG_FILE_MODE)
-    guard fd >= 0 else { throw currentPOSIXError() }
-
-    do {
-        try validateSingleLinkRegularFileDescriptor(fd)
-        guard Darwin.fchmod(fd, PRIVATE_LOG_FILE_MODE) == 0 else {
-            throw currentPOSIXError()
-        }
-        guard Darwin.ftruncate(fd, 0) == 0 else {
-            throw currentPOSIXError()
-        }
-        return fd
-    } catch {
-        _ = Darwin.close(fd)
-        if removeOnFailure { _ = Darwin.unlink(path) }
-        throw error
-    }
 }
 
 // MARK: - App
@@ -10613,277 +9481,6 @@ private func exportRecordingHUDAnimationFrames(to directory: URL) throws {
     }
 
     print("HUD_EXPORT frames=\(frameCount) fps=120 size=\(pixelWidth)x\(pixelHeight) duration=\(String(format: "%.3f", totalDuration))")
-}
-
-private struct UpdateProgressLaunch {
-    let statePath: String
-    let logPath: String
-    let targetVersion: String
-    let cleanupAppPath: String
-
-    init?(arguments: [String]) {
-        guard arguments.count >= 5,
-              arguments[0] == UPDATE_PROGRESS_ARGUMENT,
-              !arguments[1].isEmpty,
-              !arguments[2].isEmpty,
-              !arguments[3].isEmpty,
-              !arguments[4].isEmpty else {
-            return nil
-        }
-
-        statePath = arguments[1]
-        logPath = arguments[2]
-        targetVersion = arguments[3]
-        cleanupAppPath = arguments[4]
-    }
-}
-
-private struct UpdateProgressState {
-    let phase: String
-    let message: String
-
-    static func read(from path: String) -> UpdateProgressState? {
-        guard let raw = try? String(contentsOfFile: path, encoding: .utf8) else { return nil }
-        let trimmed = raw.trimmingCharacters(in: .newlines)
-        let parts = trimmed.split(separator: "\t", maxSplits: 1, omittingEmptySubsequences: false)
-        guard parts.count == 2 else { return nil }
-        return UpdateProgressState(phase: String(parts[0]), message: String(parts[1]))
-    }
-}
-
-private func isSafeUpdateProgressCleanupPath(_ path: String) -> Bool {
-    guard !path.isEmpty else { return false }
-    let tempPath = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
-        .standardizedFileURL
-        .path
-    let tempPrefix = tempPath.hasSuffix("/") ? tempPath : "\(tempPath)/"
-    let url = URL(fileURLWithPath: path, isDirectory: true).standardizedFileURL
-    return url.path.hasPrefix(tempPrefix)
-        && url.pathExtension == "app"
-        && url.lastPathComponent.hasPrefix(UPDATE_PROGRESS_APP_PREFIX)
-}
-
-@MainActor
-private final class UpdateProgressAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
-    private let launch: UpdateProgressLaunch
-    private var window: NSWindow?
-    private var pollTimer: Timer?
-    private var closeWorkItem: DispatchWorkItem?
-    private var lastPhase = ""
-    private var lastMessage = ""
-
-    private var messageLabel: NSTextField!
-    private var detailLabel: NSTextField!
-    private var progress: NSProgressIndicator!
-    private var openReleaseButton: NSButton!
-    private var closeButton: NSButton!
-
-    init(launch: UpdateProgressLaunch) {
-        self.launch = launch
-    }
-
-    private var language: InterfaceLanguage { Settings.shared.interfaceLanguage }
-
-    private func t(_ russian: String, _ english: String) -> String {
-        localizedText(russian, english, language: language)
-    }
-
-    func applicationDidFinishLaunching(_ notification: Notification) {
-        NSApp.setActivationPolicy(.regular)
-        buildWindow()
-        pollState()
-        pollTimer = Timer.scheduledTimer(timeInterval: 0.5,
-                                         target: self,
-                                         selector: #selector(updateProgressTimerFired(_:)),
-                                         userInfo: nil,
-                                         repeats: true)
-        pollTimer?.tolerance = 0.15
-        NSApp.activate(ignoringOtherApps: true)
-    }
-
-    func applicationWillTerminate(_ notification: Notification) {
-        pollTimer?.invalidate()
-        pollTimer = nil
-        closeWorkItem?.cancel()
-        scheduleCopiedAppCleanup()
-    }
-
-    func windowWillClose(_ notification: Notification) {
-        NSApp.terminate(nil)
-    }
-
-    private func buildWindow() {
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 430, height: 184),
-                              styleMask: [.titled, .closable],
-                              backing: .buffered,
-                              defer: false)
-        window.title = t("Обновление Shepot", "Updating Shepot")
-        window.isReleasedWhenClosed = false
-        window.delegate = self
-        self.window = window
-
-        let root = NSStackView()
-        root.orientation = .vertical
-        root.alignment = .leading
-        root.spacing = 12
-        root.edgeInsets = NSEdgeInsets(top: 18, left: 20, bottom: 16, right: 20)
-        root.translatesAutoresizingMaskIntoConstraints = false
-
-        let title = updateProgressLabel(t("Обновление Shepot до v\(launch.targetVersion)",
-                                          "Updating Shepot to v\(launch.targetVersion)"),
-                                        font: .systemFont(ofSize: 18, weight: .semibold))
-        messageLabel = updateProgressLabel(t("Запускаю обновление…", "Starting update…"),
-                                           font: .systemFont(ofSize: 13, weight: .medium))
-        detailLabel = updateProgressLabel(t("Shepot автоматически откроется после установки.",
-                                             "Shepot will reopen automatically when the update finishes."),
-                                          font: .systemFont(ofSize: 12),
-                                          color: .secondaryLabelColor)
-        detailLabel.preferredMaxLayoutWidth = 390
-
-        progress = NSProgressIndicator()
-        progress.style = .bar
-        progress.isIndeterminate = true
-        progress.usesThreadedAnimation = true
-        progress.translatesAutoresizingMaskIntoConstraints = false
-        progress.startAnimation(nil)
-
-        let buttonRow = NSStackView()
-        buttonRow.orientation = .horizontal
-        buttonRow.alignment = .centerY
-        buttonRow.spacing = 8
-        buttonRow.translatesAutoresizingMaskIntoConstraints = false
-
-        let openLog = NSButton(title: t("Открыть журнал", "Open Log"),
-                               target: self,
-                               action: #selector(openUpdateLogClicked(_:)))
-        openLog.bezelStyle = .rounded
-
-        openReleaseButton = NSButton(title: t("Открыть страницу релиза", "Open Release Page"),
-                                     target: self,
-                                     action: #selector(openReleasePageClicked(_:)))
-        openReleaseButton.bezelStyle = .rounded
-        openReleaseButton.isHidden = true
-
-        closeButton = NSButton(title: t("Закрыть", "Close"),
-                               target: self,
-                               action: #selector(closeUpdateProgressClicked(_:)))
-        closeButton.bezelStyle = .rounded
-        closeButton.isHidden = true
-
-        buttonRow.addArrangedSubview(openLog)
-        buttonRow.addArrangedSubview(openReleaseButton)
-        buttonRow.addArrangedSubview(NSView())
-        buttonRow.addArrangedSubview(closeButton)
-        buttonRow.setHuggingPriority(.defaultLow, for: .horizontal)
-
-        root.addArrangedSubview(title)
-        root.addArrangedSubview(messageLabel)
-        root.addArrangedSubview(progress)
-        root.addArrangedSubview(detailLabel)
-        root.addArrangedSubview(buttonRow)
-
-        for view in root.arrangedSubviews {
-            view.widthAnchor.constraint(equalTo: root.widthAnchor,
-                                        constant: -(root.edgeInsets.left + root.edgeInsets.right)).isActive = true
-        }
-
-        let container = NSView()
-        container.addSubview(root)
-        NSLayoutConstraint.activate([
-            root.leadingAnchor.constraint(equalTo: container.leadingAnchor),
-            root.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-            root.topAnchor.constraint(equalTo: container.topAnchor),
-            root.bottomAnchor.constraint(equalTo: container.bottomAnchor),
-            root.widthAnchor.constraint(equalToConstant: 430),
-            progress.heightAnchor.constraint(equalToConstant: 14),
-        ])
-
-        window.contentView = container
-        window.center()
-        window.makeKeyAndOrderFront(nil)
-    }
-
-    private func updateProgressLabel(_ text: String,
-                                     font: NSFont,
-                                     color: NSColor = .labelColor) -> NSTextField {
-        let label = NSTextField(labelWithString: text)
-        label.font = font
-        label.textColor = color
-        label.lineBreakMode = .byWordWrapping
-        label.maximumNumberOfLines = 0
-        return label
-    }
-
-    @objc private func updateProgressTimerFired(_ timer: Timer) {
-        pollState()
-    }
-
-    private func pollState() {
-        let state = UpdateProgressState.read(from: launch.statePath)
-            ?? UpdateProgressState(phase: "starting",
-                                   message: t("Запускаю обновление…", "Starting update…"))
-        guard state.phase != lastPhase || state.message != lastMessage else { return }
-
-        lastPhase = state.phase
-        lastMessage = state.message
-        messageLabel.stringValue = state.message
-
-        switch state.phase {
-        case "failed":
-            progress.stopAnimation(nil)
-            progress.isHidden = true
-            detailLabel.stringValue = t("Предыдущая версия сохранена. Подробности доступны в журнале.",
-                                        "The previous version was preserved. Open the log for details.")
-            openReleaseButton.isHidden = false
-            closeButton.isHidden = false
-            NSApp.activate(ignoringOtherApps: true)
-        case "complete":
-            progress.stopAnimation(nil)
-            progress.isHidden = true
-            detailLabel.stringValue = t("Обновлённое приложение открывается. Это окно скоро закроется.",
-                                        "The updated app is opening. This window will close shortly.")
-            closeButton.isHidden = false
-            scheduleClose(after: 4)
-        case "installing":
-            detailLabel.stringValue = t("Старая версия закрыта, новая устанавливается. Приложение откроется автоматически.",
-                                        "The old version has closed while the new one is installed. It will reopen automatically.")
-        case "relaunching":
-            detailLabel.stringValue = t("Запускаю новую версию Shepot.",
-                                        "Opening the new version of Shepot.")
-            scheduleClose(after: 0.5)
-        default:
-            detailLabel.stringValue = t("Shepot автоматически откроется после установки.",
-                                        "Shepot will reopen automatically when the update finishes.")
-        }
-    }
-
-    private func scheduleClose(after delay: TimeInterval) {
-        guard closeWorkItem == nil else { return }
-        let item = DispatchWorkItem { NSApp.terminate(nil) }
-        closeWorkItem = item
-        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: item)
-    }
-
-    private func scheduleCopiedAppCleanup() {
-        guard isSafeUpdateProgressCleanupPath(launch.cleanupAppPath) else { return }
-        let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: "/bin/sh")
-        proc.arguments = ["-c", "sleep 2; /bin/rm -rf \"$1\"", "cleanup", launch.cleanupAppPath]
-        proc.environment = systemToolProcessEnvironment()
-        try? proc.run()
-    }
-
-    @objc private func openUpdateLogClicked(_ sender: NSButton) {
-        NSWorkspace.shared.open(URL(fileURLWithPath: launch.logPath))
-    }
-
-    @objc private func openReleasePageClicked(_ sender: NSButton) {
-        NSWorkspace.shared.open(GITHUB_RELEASES_PAGE)
-    }
-
-    @objc private func closeUpdateProgressClicked(_ sender: NSButton) {
-        NSApp.terminate(nil)
-    }
 }
 
 @MainActor
@@ -11644,8 +10241,10 @@ final class ShepotApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var activeSpeechModelProfile: SpeechModelProfile = .productionDefault
     private var fallbackSpeechModelProfileAfterStartupFailure: SpeechModelProfile?
     private var startupTask: Task<Void, Never>?
-    private var updateCheckLoopTask: Task<Void, Never>?
-    private var manualUpdateCheckTask: Task<Void, Never>?
+    /// Sparkle runs in the agent: it is the long-lived process, so opt-in
+    /// scheduled checks keep working while the control panel is closed.
+    private lazy var updaterController = SPUStandardUpdaterController(
+        startingUpdater: false, updaterDelegate: nil, userDriverDelegate: self)
     private var settingsReloadRetryWorkItem: DispatchWorkItem?
     private var startupStatusTitle = "Loading speech model…"
     private var speechModelStartupProgressFraction: Double?
@@ -11771,16 +10370,6 @@ final class ShepotApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
     /// macOS; later clicks open the matching System Settings pane.
     private var permClickCount: [Permission: Int] = [:]
 
-    /// Latest release detected by the periodic check. nil = no update,
-    /// or user has skipped it.
-    private var pendingUpdate: GitHubRelease?
-    private var isCheckingForUpdates = false
-    /// True while the async brew-install preflight for "Update now"
-    /// is running; guards against a second click spawning a second
-    /// update helper.
-    private var isPreparingUpdate = false
-    private var reminderPausedUpdateVersion: String?
-    private var reminderPausedUntil: Date?
 
     private struct CorrectionImportSummary {
         let total: Int
@@ -11905,7 +10494,6 @@ final class ShepotApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         refreshActivationPolicy()
 
         rebuildMenu()
-        startUpdateCheckLoop()
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -11918,7 +10506,6 @@ final class ShepotApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         _ = previousExitNoticeAction(previousRunWasActive: settings.hasActiveRunMarker)
         recoverStaleSystemAudioMuteIfNeeded()
         settings.hasActiveRunMarker = true
-        restoreUpdateReminderPause()
         history = settings.recentTranscriptEntries
         importDictationUsageFromLogIfNeeded()
 
@@ -11929,6 +10516,7 @@ final class ShepotApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         updateMenuBarVisibility()
         setMenuBarState(.loading)
         startCorrectionSyncIfConfigured()
+        updaterController.startUpdater()
         rebuildMenu()
 
         audio.onConfigurationChange = { [weak self] in
@@ -12008,10 +10596,6 @@ final class ShepotApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         settings.hasActiveRunMarker = false
         startupTask?.cancel()
         startupTask = nil
-        updateCheckLoopTask?.cancel()
-        updateCheckLoopTask = nil
-        manualUpdateCheckTask?.cancel()
-        manualUpdateCheckTask = nil
         audioFileTranscriptionTask?.cancel()
         audioFileTranscriptionTask = nil
         settingsReloadRetryWorkItem?.cancel()
@@ -12050,6 +10634,10 @@ final class ShepotApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
                            selector: #selector(externalSettingsDidChange(_:)),
                            name: SETTINGS_CHANGED_NOTIFICATION,
                            object: nil)
+        center.addObserver(self,
+                           selector: #selector(externalCheckForUpdatesRequested(_:)),
+                           name: CHECK_FOR_UPDATES_NOTIFICATION,
+                           object: nil)
     }
 
     private func removeHotkeyCaptureObservers() {
@@ -12059,6 +10647,7 @@ final class ShepotApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         center.removeObserver(self, name: HOTKEY_CAPTURE_BEGIN_NOTIFICATION, object: nil)
         center.removeObserver(self, name: HOTKEY_CAPTURE_END_NOTIFICATION, object: nil)
         center.removeObserver(self, name: SETTINGS_CHANGED_NOTIFICATION, object: nil)
+        center.removeObserver(self, name: CHECK_FOR_UPDATES_NOTIFICATION, object: nil)
     }
 
     @objc private func externalSettingsDidChange(_ notification: Notification) {
@@ -16169,7 +14758,8 @@ final class ShepotApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
                               modelDownloadTotalBytes: speechModelDownloadMetrics?.totalBytes,
                               modelDownloadBytesPerSecond: speechModelDownloadMetrics?.bytesPerSecond,
                               modelDownloadEstimatedSecondsRemaining: speechModelDownloadMetrics?.estimatedSecondsRemaining,
-                              modelDownloadProgressUpdatedAt: speechModelDownloadProgressUpdatedAt)
+                              modelDownloadProgressUpdatedAt: speechModelDownloadProgressUpdatedAt,
+                              bundleVersion: currentBundleVersionLabel())
         )
     }
 
@@ -16235,12 +14825,6 @@ final class ShepotApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
             retry.toolTip = failure.detail
             retry.isEnabled = startupTask == nil
             menu.addItem(retry)
-            menu.addItem(.separator())
-        }
-
-        // Update submenu (lazy — only present when an update exists).
-        if let release = pendingUpdate, !settings.skippedVersions.contains(release.version) {
-            menu.addItem(buildUpdateItem(for: release))
             menu.addItem(.separator())
         }
 
@@ -16329,11 +14913,11 @@ final class ShepotApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
         sub.addItem(.separator())
 
-        let checkUpdates = NSMenuItem(title: isCheckingForUpdates ? "Checking for Updates…" : "Check for Updates…",
+        let checkUpdates = NSMenuItem(title: "Check for Updates…",
                                       action: #selector(checkForUpdatesClicked(_:)),
                                       keyEquivalent: "")
         checkUpdates.target = self
-        checkUpdates.isEnabled = !isCheckingForUpdates && !isTerminating
+        checkUpdates.isEnabled = updaterController.updater.canCheckForUpdates && !isTerminating
         sub.addItem(checkUpdates)
 
         sub.addItem(.separator())
@@ -16471,21 +15055,9 @@ final class ShepotApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let availableInputLines = devices.isEmpty
             ? ["Available inputs: none reported"]
             : ["Available inputs (\(devices.count)):"] + devices.map { "  \($0.name)" }
-        let pendingUpdateText = pendingUpdate.map { "v\($0.version)" } ?? "none"
-        let lastUpdateCheckText = updateCheckDiagnosticText(
-            checkedAt: settings.lastUpdateCheckAt,
-            source: settings.lastUpdateCheckSource,
-            result: settings.lastUpdateCheckResult,
-            releaseVersion: settings.lastUpdateCheckVersion
-        )
-        let updateReminderText: String
-        if let version = reminderPausedUpdateVersion,
-           let until = reminderPausedUntil,
-           Date() < until {
-            updateReminderText = "v\(version) until \(ISO8601DateFormatter().string(from: until))"
-        } else {
-            updateReminderText = "none"
-        }
+        let updater = updaterController.updater
+        let lastUpdateCheckText = updater.lastUpdateCheckDate
+            .map { ISO8601DateFormatter().string(from: $0) } ?? "never"
         let memoryLines: [String]
         if let memory = currentAppMemoryUsage() {
             memoryLines = [
@@ -16556,12 +15128,9 @@ final class ShepotApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 "Launch at Login: \(launchAtLoginText)",
             ],
             updateLines: [
-                "Update notifications: \(settings.checkForUpdates)",
+                "Automatic update checks: \(updater.automaticallyChecksForUpdates)",
                 "Last update check: \(lastUpdateCheckText)",
-                "Manual update check active: \(isCheckingForUpdates)",
-                "Pending update: \(pendingUpdateText)",
-                "Reminder paused: \(updateReminderText)",
-                "Update helper log: \((UPDATE_HELPER_LOG_PATH as NSString).abbreviatingWithTildeInPath)",
+                "Update feed: \(updater.feedURL?.absoluteString ?? "none")",
             ],
             microphoneLines: ["Selected: \(inputLabel)"] + availableInputLines,
             logPath: (Logger.shared.fileURL.path as NSString).abbreviatingWithTildeInPath,
@@ -17020,8 +15589,8 @@ final class ShepotApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
                                           action: #selector(toggleCheckForUpdates(_:)),
                                           keyEquivalent: "")
         automaticUpdates.target = self
-        automaticUpdates.state = settings.checkForUpdates ? .on : .off
-        automaticUpdates.toolTip = "Periodically checks GitHub for a newer release and only notifies you."
+        automaticUpdates.state = updaterController.updater.automaticallyChecksForUpdates ? .on : .off
+        automaticUpdates.toolTip = "Periodically checks for a newer signed release and asks before installing."
         sub.addItem(automaticUpdates)
 
         let launchAtLogin = NSMenuItem(title: "Launch at Login",
@@ -18524,19 +17093,24 @@ final class ShepotApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         alert.runModal()
     }
 
+    // MARK: - Updates (Sparkle)
+
     @objc private func toggleCheckForUpdates(_ sender: NSMenuItem) {
-        settings.checkForUpdates.toggle()
-        sender.state = settings.checkForUpdates ? .on : .off
-        log("update notifications \(settings.checkForUpdates ? "enabled" : "disabled")")
-        if settings.checkForUpdates {
-            Task { [weak self] in
-                await self?.tickUpdateCheck(source: .settingsToggle)
-            }
-        } else {
-            pendingUpdate = nil
-            clearUpdateReminderPause()
-            rebuildMenu()
-        }
+        let updater = updaterController.updater
+        updater.automaticallyChecksForUpdates.toggle()
+        sender.state = updater.automaticallyChecksForUpdates ? .on : .off
+        log("automatic update checks \(updater.automaticallyChecksForUpdates ? "enabled" : "disabled")")
+    }
+
+    @objc private func checkForUpdatesClicked(_ sender: Any?) {
+        guard !isTerminating else { return }
+        NSApp.activate(ignoringOtherApps: true)
+        updaterController.checkForUpdates(sender)
+    }
+
+    @objc private func externalCheckForUpdatesRequested(_ notification: Notification) {
+        log("update check requested by the control panel")
+        checkForUpdatesClicked(nil)
     }
 
     @objc private func resetSpeechModelCacheClicked(_ sender: NSMenuItem) {
@@ -18629,500 +17203,12 @@ final class ShepotApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
     }
 
-    // MARK: - Update flow
+}
 
-    private func startUpdateCheckLoop() {
-        guard updateCheckLoopTask == nil else { return }
-        updateCheckLoopTask = Task.detached { [weak self] in
-            try? await Task.sleep(nanoseconds: UInt64(UPDATE_CHECK_FIRST_DELAY_SECONDS * 1_000_000_000))
-            while !Task.isCancelled {
-                await self?.tickUpdateCheck()
-                try? await Task.sleep(nanoseconds: UInt64(UPDATE_CHECK_INTERVAL_SECONDS * 1_000_000_000))
-            }
-        }
-    }
-
-    /// Silent update check: failures are recorded in diagnostics but
-    /// never alerted. `source` distinguishes the periodic timer tick
-    /// from the user re-enabling the settings toggle.
-    private func tickUpdateCheck(source: UpdateCheckSource = .automatic) async {
-        guard settings.checkForUpdates else { return }
-        let outcome = await UpdateCheck.fetchLatest()
-        await MainActor.run {
-            self.recordUpdateCheck(release: try? outcome.get(), source: source)
-            guard let release = try? outcome.get() else { return }
-            self.handleFetchedRelease(release)
-        }
-    }
-
-    private func recordUpdateCheck(release: GitHubRelease?, source: UpdateCheckSource) {
-        let skippedVersions = source == .manual ? [] : settings.skippedVersions
-        let result = updateCheckResult(
-            for: release,
-            currentVersion: currentBundleVersion(),
-            skippedVersions: skippedVersions
-        )
-        settings.lastUpdateCheckAt = Date()
-        settings.lastUpdateCheckSource = source
-        settings.lastUpdateCheckResult = result
-        settings.lastUpdateCheckVersion = release?.version ?? ""
-
-        let versionText = release.map { " v\($0.version)" } ?? ""
-        log("update check \(source.rawValue): \(result.rawValue)\(versionText)")
-    }
-
-    private func handleFetchedRelease(_ release: GitHubRelease) {
-        let current = currentBundleVersion()
-        guard isNewer(release.version, than: current) else { return }
-        if settings.skippedVersions.contains(release.version) {
-            log("update available (v\(release.version)) but user skipped — staying quiet")
-            return
-        }
-        let now = Date()
-        if shouldSuppressUpdateForReminder(version: release.version,
-                                           reminderVersion: reminderPausedUpdateVersion,
-                                           reminderUntil: reminderPausedUntil,
-                                           now: now) {
-            if let reminderPausedUntil {
-                log("update available (v\(release.version)) but reminder is paused until \(ISO8601DateFormatter().string(from: reminderPausedUntil))")
-            }
-            return
-        }
-        // Same version → the pause expired and the update is re-shown.
-        // Newer version → it supersedes the paused one, so the stale
-        // pause must not linger in diagnostics alongside the new
-        // pending update. (An ACTIVE pause for this exact version
-        // already returned above.)
-        if shouldClearUpdateReminderPause(fetchedVersion: release.version,
-                                          pausedVersion: reminderPausedUpdateVersion) {
-            clearUpdateReminderPause()
-        }
-        log("update available: \(current) → v\(release.version)")
-        pendingUpdate = release
-        rebuildMenu()
-    }
-
-
-    private func buildUpdateItem(for release: GitHubRelease) -> NSMenuItem {
-        let parent = NSMenuItem(title: "Update to v\(release.version)",
-                                action: nil, keyEquivalent: "")
-        let sub = NSMenu()
-        sub.autoenablesItems = false
-
-        let whatsNew = NSMenuItem(title: "What's new…",
-                                  action: #selector(whatsNewClicked(_:)),
-                                  keyEquivalent: "")
-        whatsNew.target = self
-        sub.addItem(whatsNew)
-
-        let updateNow = NSMenuItem(title: "Update now…",
-                                   action: #selector(updateNowClicked(_:)),
-                                   keyEquivalent: "")
-        updateNow.target = self
-        sub.addItem(updateNow)
-
-        let remindLater = NSMenuItem(title: "Remind me in 24 hours",
-                                     action: #selector(remindMeLaterClicked(_:)),
-                                     keyEquivalent: "")
-        remindLater.target = self
-        sub.addItem(remindLater)
-
-        let skip = NSMenuItem(title: "Skip v\(release.version)",
-                              action: #selector(skipVersionClicked(_:)),
-                              keyEquivalent: "")
-        skip.target = self
-        sub.addItem(skip)
-
-        parent.submenu = sub
-        return parent
-    }
-
-    private func showReleaseNotes(for release: GitHubRelease) {
-        showAppForModal()
-        let alert = NSAlert()
-        alert.messageText = "Shepot v\(release.version)"
-        var body = release.body.trimmingCharacters(in: .whitespacesAndNewlines)
-        if body.isEmpty { body = "(No release notes available for this version.)" }
-        else if body.count > 1500 { body = String(body.prefix(1500)) + "\n\n…" }
-        alert.informativeText = body
-        alert.addButton(withTitle: "Close")
-        alert.addButton(withTitle: "Open in Browser")
-        let response = alert.runModal()
-        if response == .alertSecondButtonReturn,
-           let url = URL(string: release.htmlURL) {
-            NSWorkspace.shared.open(url)
-        }
-    }
-
-    @objc private func whatsNewClicked(_ sender: NSMenuItem) {
-        guard let release = pendingUpdate else { return }
-        showReleaseNotes(for: release)
-    }
-
-    @objc private func updateNowClicked(_ sender: NSMenuItem) {
-        guard let release = pendingUpdate else { return }
-        startUpdate(for: release)
-    }
-
-    @objc private func remindMeLaterClicked(_ sender: NSMenuItem) {
-        guard let release = pendingUpdate else { return }
-        pauseUpdateReminder(for: release)
-    }
-
-    @objc private func skipVersionClicked(_ sender: NSMenuItem) {
-        guard let release = pendingUpdate else { return }
-        var skipped = settings.skippedVersions
-        if !skipped.contains(release.version) {
-            skipped.append(release.version)
-            settings.skippedVersions = skipped
-            log("user skipped v\(release.version); suppressing until a newer release")
-        }
-        pendingUpdate = nil
-        clearUpdateReminderPause()
-        rebuildMenu()
-    }
-
-    @objc private func checkForUpdatesClicked(_ sender: NSMenuItem) {
-        guard !isCheckingForUpdates else { return }
-        isCheckingForUpdates = true
-        rebuildMenu()
-        manualUpdateCheckTask = Task { [weak self] in
-            let outcome = await UpdateCheck.fetchLatest()
-            guard !Task.isCancelled,
-                  let self,
-                  !self.isTerminating else { return }
-            self.manualUpdateCheckTask = nil
-            self.recordUpdateCheck(release: try? outcome.get(), source: .manual)
-            self.finishManualUpdateCheck(outcome)
-        }
-    }
-
-    private func finishManualUpdateCheck(_ outcome: Result<GitHubRelease, UpdateCheckFailure>) {
-        manualUpdateCheckTask = nil
-        isCheckingForUpdates = false
-        let release: GitHubRelease
-        switch outcome {
-        case .failure(let failure):
-            rebuildMenu()
-            showUpdateCheckFailedAlert(failure)
-            return
-        case .success(let fetched):
-            release = fetched
-        }
-
-        let current = currentBundleVersion()
-        guard isNewer(release.version, than: current) else {
-            if pendingUpdate?.version == release.version {
-                pendingUpdate = nil
-            }
-            rebuildMenu()
-            showUpToDateAlert(currentVersion: current)
-            return
-        }
-
-        if settings.skippedVersions.contains(release.version) {
-            settings.skippedVersions = settings.skippedVersions.filter { $0 != release.version }
-        }
-        clearUpdateReminderPause()
-        pendingUpdate = release
-        rebuildMenu()
-        showUpdateAvailableAlert(for: release, currentVersion: current)
-    }
-
-    private func showUpdateAvailableAlert(for release: GitHubRelease, currentVersion: String) {
-        showAppForModal()
-        let alert = NSAlert()
-        alert.messageText = "Shepot v\(release.version) is available"
-        alert.informativeText = "You're running v\(currentVersion). Nothing is installed unless you choose Update Now."
-        alert.addButton(withTitle: "Update Now")
-        alert.addButton(withTitle: "What's New")
-        // Dismissing pauses reminders for 24 h (and hides the update
-        // menu item), so the button must say so — "Later" implied a
-        // consequence-free dismissal.
-        alert.addButton(withTitle: "Remind Me in 24 Hours")
-        let response = alert.runModal()
-        if response == .alertFirstButtonReturn {
-            startUpdate(for: release)
-        } else if response == .alertSecondButtonReturn {
-            showReleaseNotes(for: release)
-        } else {
-            pauseUpdateReminder(for: release)
-        }
-    }
-
-    private func pauseUpdateReminder(for release: GitHubRelease) {
-        setUpdateReminderPause(version: release.version,
-                               until: Date().addingTimeInterval(UPDATE_REMIND_LATER_SECONDS))
-        pendingUpdate = nil
-        if let reminderPausedUntil {
-            log("user chose remind later for v\(release.version); paused until \(ISO8601DateFormatter().string(from: reminderPausedUntil))")
-        }
-        rebuildMenu()
-    }
-
-    // MARK: "Remind me later" pause state
-    //
-    // The in-memory fields drive menu/diagnostics decisions; the
-    // Settings copies survive relaunches. The pause used to be
-    // memory-only, so quitting inside the 24 h window re-prompted the
-    // user ~30 s after the next launch. These two helpers are the ONLY
-    // write paths so memory and defaults can never disagree.
-
-    private func setUpdateReminderPause(version: String, until: Date) {
-        reminderPausedUpdateVersion = version
-        reminderPausedUntil = until
-        settings.updateReminderPausedVersion = version
-        settings.updateReminderPausedUntil = until
-    }
-
-    private func clearUpdateReminderPause() {
-        reminderPausedUpdateVersion = nil
-        reminderPausedUntil = nil
-        settings.updateReminderPausedVersion = nil
-        settings.updateReminderPausedUntil = nil
-    }
-
-    /// Restores a persisted pause at launch. Either half missing or
-    /// corrupt (the validated Settings accessors degrade those to nil)
-    /// means no pause: clear the leftover half rather than carrying
-    /// incoherent state.
-    private func restoreUpdateReminderPause() {
-        guard let version = settings.updateReminderPausedVersion,
-              let until = settings.updateReminderPausedUntil else {
-            clearUpdateReminderPause()
-            return
-        }
-        reminderPausedUpdateVersion = version
-        reminderPausedUntil = until
-    }
-
-    private func showUpToDateAlert(currentVersion: String) {
-        showAppForModal()
-        let alert = NSAlert()
-        alert.messageText = "Shepot is up to date"
-        alert.informativeText = "You're running v\(currentVersion)."
-        alert.addButton(withTitle: "OK")
-        alert.runModal()
-    }
-
-    private func showUpdateCheckFailedAlert(_ failure: UpdateCheckFailure) {
-        showAppForModal()
-        let alert = NSAlert()
-        alert.alertStyle = .warning
-        alert.messageText = "Couldn't check for updates"
-        alert.informativeText = manualUpdateCheckFailureText(failure)
-        alert.addButton(withTitle: "OK")
-        alert.runModal()
-    }
-
-    private func startUpdate(for release: GitHubRelease) {
-        showManualUpdateRequired(
-            for: release,
-            reason: "The public source build updates by running the installer again."
-        )
-    }
-
-    private func showManualUpdateRequired(for release: GitHubRelease, reason: String) {
-        log("update click: manual update required: \(reason)")
-        showAppForModal()
-        let alert = NSAlert()
-        alert.alertStyle = .informational
-        alert.messageText = "Manual update needed"
-        alert.informativeText = """
-        \(reason)
-
-        To update, run this command in Terminal:
-
-        curl -fsSL https://raw.githubusercontent.com/kuziukov/shepot/main/install.sh | bash
-        """
-        alert.addButton(withTitle: "Open Release Page")
-        alert.addButton(withTitle: "Close")
-        let response = alert.runModal()
-        if response == .alertFirstButtonReturn,
-           let url = URL(string: release.htmlURL) {
-            NSWorkspace.shared.open(url)
-        }
-    }
-
-    private func showUpdateCouldNotStart(detail: String) {
-        log("update: could not start helper: \(detail)")
-        showAppForModal()
-        let alert = NSAlert()
-        alert.alertStyle = .warning
-        alert.messageText = "Update couldn't start"
-        alert.informativeText = """
-        \(detail)
-
-        You can update from Terminal:
-
-        curl -fsSL https://raw.githubusercontent.com/kuziukov/shepot/main/install.sh | bash
-        """
-        alert.addButton(withTitle: "OK")
-        alert.runModal()
-    }
-
-    /// `brew list --cask` routinely takes seconds. With the active
-    /// session-wide event tap on the main run loop, a synchronous
-    /// waitUntilExit() here would stall every keystroke system-wide
-    /// (and a >1 s stall makes macOS disable the tap), so the check
-    /// runs on a background queue and reports back to the main actor.
-    private static let brewPreflightQueue = DispatchQueue(label: "ShepotBrewPreflight",
-                                                          qos: .userInitiated)
-
-    private func isBrewInstall(brewPath: String,
-                               completion: @escaping @MainActor @Sendable (Bool) -> Void) {
-        guard Bundle.main.bundlePath == INSTALLED_APP_BUNDLE_PATH else {
-            completion(false)
-            return
-        }
-
-        Self.brewPreflightQueue.async {
-            let proc = Process()
-            proc.executableURL = URL(fileURLWithPath: brewPath)
-            proc.arguments = ["list", "--cask", "--versions", HOMEBREW_CASK_INSTALLED_TOKEN]
-            proc.environment = updateProcessEnvironment()
-            proc.standardOutput = Pipe()
-            proc.standardError = Pipe()
-            let isBrewManaged: Bool
-            do {
-                try proc.run()
-                proc.waitUntilExit()
-                isBrewManaged = proc.terminationStatus == 0
-            } catch {
-                log("update: brew install check failed: \(error)")
-                isBrewManaged = false
-            }
-            Task { @MainActor in completion(isBrewManaged) }
-        }
-    }
-
-    private func findBrew() -> String? {
-        for path in ["/opt/homebrew/bin/brew", "/usr/local/bin/brew"] {
-            if FileManager.default.isExecutableFile(atPath: path) { return path }
-        }
-        return nil
-    }
-
-    private func launchUpdateProgressApp(statePath: String,
-                                         logPath: String,
-                                         targetVersion: String) throws -> String {
-        let sourceAppURL = Bundle.main.bundleURL
-        guard sourceAppURL.pathExtension == "app",
-              let executableName = Bundle.main.executableURL?.lastPathComponent else {
-            throw posixError(EINVAL)
-        }
-
-        let progressAppURL = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
-            .appendingPathComponent("\(UPDATE_PROGRESS_APP_PREFIX)\(UUID().uuidString).app",
-                                    isDirectory: true)
-        try FileManager.default.copyItem(at: sourceAppURL, to: progressAppURL)
-
-        let executableURL = progressAppURL
-            .appendingPathComponent("Contents", isDirectory: true)
-            .appendingPathComponent("MacOS", isDirectory: true)
-            .appendingPathComponent(executableName)
-
-        let proc = Process()
-        proc.executableURL = executableURL
-        proc.arguments = [
-            UPDATE_PROGRESS_ARGUMENT,
-            statePath,
-            logPath,
-            targetVersion,
-            progressAppURL.path,
-        ]
-        proc.environment = systemToolProcessEnvironment()
-
-        do {
-            try proc.run()
-            return progressAppURL.path
-        } catch {
-            try? FileManager.default.removeItem(at: progressAppURL)
-            throw error
-        }
-    }
-
-    private func spawnUpdateHelper(brewPath: String, targetVersion: String) {
-        let statePath: String
-        do {
-            statePath = try createPrivateUpdateProgressStateFile()
-        } catch {
-            log("update: creating progress state failed: \(error.localizedDescription)")
-            showUpdateCouldNotStart(detail: "Shepot couldn't prepare the update progress window.")
-            return
-        }
-
-        // Detached shell helper refreshes Homebrew, downloads the cask,
-        // waits for THIS process to exit, upgrades/reinstalls the app,
-        // verifies the installed bundle version, then re-opens
-        // /Applications/Shepot.app. We can't run the install step
-        // in-process because it replaces the bundle we're executing from.
-        let script = updateHelperScript(pid: getpid(),
-                                        brewPath: brewPath,
-                                        targetVersion: targetVersion,
-                                        statePath: statePath)
-        // Use NSTemporaryDirectory() (per-user, typically /var/folders/…/T/)
-        // instead of /tmp, and create the script with O_EXCL/O_NOFOLLOW at
-        // mode 0600 so an existing leaf path is never overwritten or followed.
-        // bash is invoked as `/bin/bash <path>` so the execute bit is not
-        // required.
-        let helperPath: String
-        do {
-            helperPath = try writePrivateUpdateHelperScript(script)
-        } catch {
-            try? FileManager.default.removeItem(atPath: statePath)
-            log("update: writing helper failed: \(error.localizedDescription)")
-            showUpdateCouldNotStart(detail: "Shepot couldn't write the update helper script.")
-            return
-        }
-        let helperLog: PrivateOutputFile
-        do {
-            helperLog = try openPrivateUpdateHelperLog()
-        } catch {
-            try? FileManager.default.removeItem(atPath: helperPath)
-            try? FileManager.default.removeItem(atPath: statePath)
-            log("update: opening helper log failed: \(error.localizedDescription)")
-            showUpdateCouldNotStart(detail: "Shepot couldn't open the update helper log.")
-            return
-        }
-
-        let progressAppPath: String
-        do {
-            progressAppPath = try launchUpdateProgressApp(statePath: statePath,
-                                                          logPath: helperLog.path,
-                                                          targetVersion: targetVersion)
-        } catch {
-            try? FileManager.default.removeItem(atPath: helperPath)
-            try? FileManager.default.removeItem(atPath: statePath)
-            helperLog.handle.closeFile()
-            log("update: launching progress app failed: \(error.localizedDescription)")
-            showUpdateCouldNotStart(detail: "Shepot couldn't open the update progress window.")
-            return
-        }
-
-        let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: "/bin/bash")
-        proc.arguments = [helperPath]
-        proc.environment = updateProcessEnvironment()
-        proc.standardOutput = helperLog.handle
-        proc.standardError = helperLog.handle
-        do {
-            try proc.run()
-        } catch {
-            try? FileManager.default.removeItem(atPath: helperPath)
-            helperLog.handle.closeFile()
-            try? writePrivateUpdateProgressState(phase: "failed",
-                                                 message: "Shepot couldn't launch the update helper.",
-                                                 to: statePath)
-            showUpdateCouldNotStart(detail: "Shepot couldn't launch the update helper.")
-            return
-        }
-        log("update helper spawned \(privacySafeLogPath(helperPath)), progress app \(privacySafeLogPath(progressAppPath)), logging to \(privacySafeLogPath(helperLog.path)); quitting for upgrade")
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
-            NSApp.terminate(nil)
-        }
-    }
-
+extension ShepotApp: SPUStandardUserDriverDelegate {
+    /// The agent has no Dock icon, so scheduled update alerts are shown
+    /// without stealing focus from whatever the user is typing into.
+    nonisolated var supportsGentleScheduledUpdateReminders: Bool { true }
 }
 
 // MARK: - Entry point
@@ -19247,27 +17333,6 @@ private enum ShepotSelfTest {
             return runSuite("audio-input-live", testLiveAudioInputEnumeration)
         case "model-status":
             return runSuite("model-status", testSpeechModelStartupStatus)
-        case "update-signing":
-            return runSuite("update-signing") {
-                let environment = ProcessInfo.processInfo.environment
-                guard let installed = environment["SHEPOT_TEST_INSTALLED"],
-                      let candidate = environment["SHEPOT_TEST_CANDIDATE"] else {
-                    throw NSError(domain: "Shepot.SigningTest", code: 1,
-                                  userInfo: [NSLocalizedDescriptionKey: "Signing fixtures are required; run scripts/test-release-signing.sh"])
-                }
-                try UpdateSigning.validateUpgrade(from: URL(fileURLWithPath: installed),
-                                                  to: URL(fileURLWithPath: candidate))
-            }
-        case "release-upgrade":
-            return runSuite("release-upgrade") {
-                let environment = ProcessInfo.processInfo.environment
-                guard let installed = environment["SHEPOT_TEST_INSTALLED"],
-                      let candidate = environment["SHEPOT_TEST_CANDIDATE"] else {
-                    throw SelfTestFailure.failed("Release upgrade fixtures are required")
-                }
-                try testDirectUpdateReplacement(releaseFixtures: (
-                    URL(fileURLWithPath: installed), URL(fileURLWithPath: candidate)))
-            }
         case "local-model-protocol":
             return runSuite("local-model-protocol", testLocalModelProtocol)
         case "local-model-ui":
@@ -19371,8 +17436,8 @@ private enum ShepotSelfTest {
             return runSuite("power-state", testPowerStateRecoveryDecision)
         case "model-integrity":
             return runSuite("model-integrity", testModelIntegrity)
-        case "update":
-            return runSuite("update", testUpdate)
+        case "process-env":
+            return runSuite("process-env", testProcessEnvironment)
         case "hostile-env":
             return runSuite("hostile-env", testHostileRegistryEnvDetection)
         case "logging":
@@ -19587,7 +17652,7 @@ private enum ShepotSelfTest {
         try testRecordingLifecycle()
         try testPowerStateRecoveryDecision()
         try testModelIntegrity()
-        try testUpdate()
+        try testProcessEnvironment()
         try testHostileRegistryEnvDetection()
         try testPrivateLogAppend()
         try testDiagnostics()
@@ -22674,395 +20739,7 @@ private enum ShepotSelfTest {
         }
     }
 
-    private static func testUpdate() throws {
-        try testUpdateCheckParsing()
-        try testUpdateCheckState()
-        try testDirectUpdateManifest()
-        try testUpdateHelperScript()
-        try testDirectUpdateReplacement()
-        try testUpdateProgressState()
-    }
-
-    private static func testDirectUpdateManifest() throws {
-        let checksum = String(repeating: "a", count: 64)
-        let validData = Data("{\"version\":\"9.8.7\",\"sha256\":\"\(checksum)\"}".utf8)
-        try expect(
-            try ShepotUpdateInstaller.parseManifest(validData,
-                                                           expectedVersion: "9.8.7"),
-            equals: ShepotUpdateManifest(version: "9.8.7", sha256: checksum),
-            "direct update manifest should parse a canonical version and SHA-256"
-        )
-
-        do {
-            _ = try ShepotUpdateInstaller.parseManifest(validData,
-                                                               expectedVersion: "9.8.8")
-            throw SelfTestFailure.failed("direct update manifest should reject version disagreement")
-        } catch let error as ShepotUpdateInstallerError {
-            try expect(error,
-                       equals: .manifestVersionMismatch(expected: "9.8.8", actual: "9.8.7"),
-                       "direct update manifest should describe version disagreement")
-        }
-
-        let invalidChecksum = Data(#"{"version":"9.8.7","sha256":"not-a-checksum"}"#.utf8)
-        do {
-            _ = try ShepotUpdateInstaller.parseManifest(invalidChecksum,
-                                                               expectedVersion: "9.8.7")
-            throw SelfTestFailure.failed("direct update manifest should reject malformed checksums")
-        } catch let error as ShepotUpdateInstallerError {
-            try expect(error, equals: .invalidManifest,
-                       "direct update manifest should reject malformed checksums")
-        }
-    }
-
-    private static func testUpdateCheckParsing() throws {
-        let ok = HTTPURLResponse(url: GITHUB_LATEST_RELEASE_URL,
-                                 statusCode: 200,
-                                 httpVersion: nil,
-                                 headerFields: nil)!
-        let notFound = HTTPURLResponse(url: GITHUB_LATEST_RELEASE_URL,
-                                       statusCode: 404,
-                                       httpVersion: nil,
-                                       headerFields: nil)!
-        let releaseData = Data(
-            #"{"tag_name":"v9.8.7","body":"Notes","html_url":"https://github.com/kuziukov/shepot/releases/tag/v9.8.7"}"#.utf8
-        )
-
-        try expect(
-            UpdateCheck.parseLatest(data: releaseData, response: ok),
-            equals: .success(GitHubRelease(tagName: "v9.8.7",
-                                           version: "9.8.7",
-                                           body: "Notes",
-                                           htmlURL: "https://github.com/kuziukov/shepot/releases/tag/v9.8.7")),
-            "update parsing should decode typed GitHub release payloads"
-        )
-        try expect(
-            UpdateCheck.parseLatest(data: releaseData, response: notFound),
-            equals: .failure(.httpStatus(404)),
-            "update parsing should reject non-2xx HTTP responses with the status code"
-        )
-        let rateLimited = HTTPURLResponse(url: GITHUB_LATEST_RELEASE_URL,
-                                          statusCode: 403,
-                                          httpVersion: nil,
-                                          headerFields: nil)!
-        try expect(
-            UpdateCheck.parseLatest(data: releaseData, response: rateLimited),
-            equals: .failure(.httpStatus(403)),
-            "update parsing should surface HTTP 403 distinctly (GitHub rate limiting)"
-        )
-        let oversizedReleaseData = Data(
-            """
-            {"tag_name":"v9.8.7","body":"\(String(repeating: "x", count: UpdateCheck.maxReleaseResponseBytes))","html_url":"https://github.com/kuziukov/shepot/releases/tag/v9.8.7"}
-            """.utf8
-        )
-        try expect(
-            oversizedReleaseData.count > UpdateCheck.maxReleaseResponseBytes,
-            equals: true,
-            "oversized release response fixture should exceed the parser limit"
-        )
-        try expect(
-            UpdateCheck.parseLatest(data: oversizedReleaseData, response: ok),
-            equals: .failure(.unexpectedResponse),
-            "update parsing should reject oversized release responses before decoding"
-        )
-        try expect(
-            UpdateCheck.parseLatest(data: Data(#"{"tag_name":""}"#.utf8), response: ok),
-            equals: .failure(.unexpectedResponse),
-            "update parsing should reject empty release tags"
-        )
-        try expect(
-            UpdateCheck.parseLatest(data: Data(#"{"tag_name":"latest"}"#.utf8), response: ok),
-            equals: .failure(.unexpectedResponse),
-            "update parsing should reject non-version release tags"
-        )
-        try expect(
-            UpdateCheck.parseLatest(data: Data(#"{"tag_name":"v01.2.3"}"#.utf8), response: ok),
-            equals: .failure(.unexpectedResponse),
-            "update parsing should reject non-normal semver tags"
-        )
-        try expect(
-            UpdateCheck.parseLatest(
-                data: Data(#"{"tag_name":"v999999999999999999999999.2.3"}"#.utf8),
-                response: ok
-            ),
-            equals: .failure(.unexpectedResponse),
-            "update parsing should reject oversized numeric version parts"
-        )
-        try expect(
-            parseSemver("999999999999999999999999.2.3"),
-            equals: [Int.max, 2, 3],
-            "tolerant version parsing should not overflow on oversized components"
-        )
-        try expect(
-            normalizedSkippedUpdateVersions([
-                "junk",
-                "v1.2.3",
-                "1.2.3",
-                " V2.0.0\n",
-                "01.2.3",
-                "3.999999999999999999999999.0"
-            ]),
-            equals: ["1.2.3", "2.0.0"],
-            "skipped update versions should normalize valid versions and discard malformed entries"
-        )
-        try expect(
-            normalizedSkippedUpdateVersions((0..<(MAX_SKIPPED_UPDATE_VERSIONS + 3)).map { "1.0.\($0)" }),
-            equals: (3..<(MAX_SKIPPED_UPDATE_VERSIONS + 3)).map { "1.0.\($0)" },
-            "skipped update versions should keep only the most recent bounded entries"
-        )
-        try expect(
-            UpdateCheck.parseLatest(
-                data: Data(#"{"tag_name":"9.8.7","html_url":"https://example.test/v9.8.7"}"#.utf8),
-                response: ok
-            ),
-            equals: .success(GitHubRelease(tagName: "9.8.7",
-                                           version: "9.8.7",
-                                           body: "",
-                                           htmlURL: GITHUB_RELEASES_PAGE.absoluteString)),
-            "update parsing should fall back from non-project release URLs"
-        )
-        try expect(
-            UpdateCheck.parseLatest(
-                data: Data(#"{"tag_name":"v9.8.7","html_url":"https://github.com/kuziukov/shepot/releases/tag/v9.8.8"}"#.utf8),
-                response: ok
-            ),
-            equals: .success(GitHubRelease(tagName: "v9.8.7",
-                                           version: "9.8.7",
-                                           body: "",
-                                           htmlURL: GITHUB_RELEASES_PAGE.absoluteString)),
-            "update parsing should fall back when release URL tag does not match the payload tag"
-        )
-        // Manual-check alert copy: each failure kind gets its own
-        // explanation instead of blaming the network for everything.
-        try expect(
-            manualUpdateCheckFailureText(.network).contains("internet connection"),
-            equals: true,
-            "network failure text should point at connectivity"
-        )
-        try expect(
-            manualUpdateCheckFailureText(.httpStatus(403)).contains("rate limiting"),
-            equals: true,
-            "HTTP 403 failure text should mention rate limiting"
-        )
-        try expect(
-            manualUpdateCheckFailureText(.httpStatus(500)).contains("HTTP 500"),
-            equals: true,
-            "HTTP failure text should include the status code"
-        )
-        try expect(
-            manualUpdateCheckFailureText(.unexpectedResponse).contains("couldn't read"),
-            equals: true,
-            "unexpected-response failure text should describe an unreadable response"
-        )
-        try expect(
-            UpdateCheck.normalizedReleaseVersion(from: " V1.2.3\n"),
-            equals: "1.2.3",
-            "release version normalization should allow one leading v"
-        )
-        try expect(
-            normalizedStoredAppVersion(" v2.3.4\n"),
-            equals: "2.3.4",
-            "stored app version normalization should canonicalize release-style versions"
-        )
-        try expect(
-            normalizedStoredAppVersion("2.3"),
-            equals: nil,
-            "stored app version normalization should reject incomplete versions"
-        )
-        try expect(
-            normalizedStoredAppVersion("v999999999999999999999999.2.3"),
-            equals: nil,
-            "stored app version normalization should reject oversized numeric components"
-        )
-        try expect(
-            UpdateCheck.sanitizedReleaseURL("http://github.com/kuziukov/shepot/releases/tag/v9.8.7",
-                                            expectedTag: "v9.8.7"),
-            equals: GITHUB_RELEASES_PAGE.absoluteString,
-            "release URL sanitizing should require HTTPS"
-        )
-        try expect(
-            UpdateCheck.sanitizedReleaseURL("https://user@github.com/kuziukov/shepot/releases/tag/v9.8.7",
-                                            expectedTag: "v9.8.7"),
-            equals: GITHUB_RELEASES_PAGE.absoluteString,
-            "release URL sanitizing should reject userinfo"
-        )
-        try expect(
-            UpdateCheck.sanitizedReleaseURL("https://github.com/kuziukov/shepot/releases/tag/v9.8.7?download=1",
-                                            expectedTag: "v9.8.7"),
-            equals: GITHUB_RELEASES_PAGE.absoluteString,
-            "release URL sanitizing should reject query strings"
-        )
-    }
-
-    private static func testUpdateCheckState() throws {
-        let release = GitHubRelease(tagName: "v1.2.4",
-                                    version: "1.2.4",
-                                    body: "",
-                                    htmlURL: GITHUB_RELEASES_PAGE.absoluteString)
-        try expect(
-            updateCheckResult(for: nil, currentVersion: "1.2.3", skippedVersions: []),
-            equals: .failed,
-            "nil update checks should be recorded as failed or unavailable"
-        )
-        try expect(
-            updateCheckResult(for: release, currentVersion: "1.2.4", skippedVersions: []),
-            equals: .upToDate,
-            "equal release versions should be recorded as up to date"
-        )
-        try expect(
-            updateCheckResult(for: release, currentVersion: "1.2.3", skippedVersions: []),
-            equals: .available,
-            "newer releases should be recorded as available"
-        )
-        try expect(
-            updateCheckResult(for: release, currentVersion: "1.2.3", skippedVersions: ["1.2.4"]),
-            equals: .skipped,
-            "skipped newer releases should be recorded distinctly"
-        )
-
-        let now = Date(timeIntervalSince1970: 1_000)
-        try expect(
-            shouldSuppressUpdateForReminder(version: "1.2.4",
-                                            reminderVersion: "1.2.4",
-                                            reminderUntil: now.addingTimeInterval(60),
-                                            now: now),
-            equals: true,
-            "active reminders should suppress the matching update version"
-        )
-        try expect(
-            shouldSuppressUpdateForReminder(version: "1.2.5",
-                                            reminderVersion: "1.2.4",
-                                            reminderUntil: now.addingTimeInterval(60),
-                                            now: now),
-            equals: false,
-            "reminders should not suppress newer versions"
-        )
-        try expect(
-            shouldSuppressUpdateForReminder(version: "1.2.4",
-                                            reminderVersion: "1.2.4",
-                                            reminderUntil: now.addingTimeInterval(-1),
-                                            now: now),
-            equals: false,
-            "expired reminders should not suppress updates"
-        )
-        try expect(
-            updateCheckDiagnosticText(checkedAt: nil,
-                                      source: nil,
-                                      result: nil,
-                                      releaseVersion: ""),
-            equals: "never",
-            "missing update-check metadata should render as never"
-        )
-
-        // Stale-pause clearing: equal version (expired pause about to
-        // be re-shown) and a newer superseding release both clear; an
-        // older fetched version or no pause leaves things alone.
-        try expect(
-            shouldClearUpdateReminderPause(fetchedVersion: "1.2.4", pausedVersion: "1.2.4"),
-            equals: true,
-            "a fetched release matching the paused version should clear the pause"
-        )
-        try expect(
-            shouldClearUpdateReminderPause(fetchedVersion: "1.2.5", pausedVersion: "1.2.4"),
-            equals: true,
-            "a newer fetched release should clear a stale pause for the superseded version"
-        )
-        try expect(
-            shouldClearUpdateReminderPause(fetchedVersion: "1.2.3", pausedVersion: "1.2.4"),
-            equals: false,
-            "an older fetched release should keep the existing pause"
-        )
-        try expect(
-            shouldClearUpdateReminderPause(fetchedVersion: "1.2.4", pausedVersion: nil),
-            equals: false,
-            "no pause means nothing to clear"
-        )
-
-        // Persisted pause expiry validation, mirroring the
-        // lastUpdateCheck* pattern: corrupt → nil, in-range round-trip,
-        // cleared/missing → nil.
-        let pauseNow = Date(timeIntervalSince1970: 2_000)
-        let validPauseUntil = pauseNow.addingTimeInterval(UPDATE_REMIND_LATER_SECONDS)
-        try expect(
-            normalizedUpdateReminderPauseExpiry(storedValue: validPauseUntil, now: pauseNow),
-            equals: validPauseUntil,
-            "a stored pause expiry inside the pause window should round-trip"
-        )
-        try expect(
-            normalizedUpdateReminderPauseExpiry(storedValue: pauseNow.addingTimeInterval(-60), now: pauseNow),
-            equals: pauseNow.addingTimeInterval(-60),
-            "an already-expired stored pause expiry is legitimate state and should round-trip"
-        )
-        try expect(
-            normalizedUpdateReminderPauseExpiry(storedValue: "not a date", now: pauseNow),
-            equals: nil,
-            "a corrupt (non-Date) stored pause expiry should degrade to nil"
-        )
-        try expect(
-            normalizedUpdateReminderPauseExpiry(storedValue: nil, now: pauseNow),
-            equals: nil,
-            "a cleared pause expiry should read back as nil"
-        )
-        try expect(
-            normalizedUpdateReminderPauseExpiry(
-                storedValue: pauseNow.addingTimeInterval(UPDATE_REMIND_LATER_SECONDS + 60),
-                now: pauseNow
-            ),
-            equals: nil,
-            "an out-of-range future pause expiry should degrade to nil instead of suppressing indefinitely"
-        )
-        // The paused-version half persists through the same validated
-        // app-version normalization tested in testUpdateCheckParsing
-        // (normalizedStoredAppVersion: corrupt → nil, round-trip).
-
-        try expect(
-            UpdateCheckSource(rawValue: "settings_toggle"),
-            equals: .settingsToggle,
-            "settings-toggle update checks should round-trip through their persisted raw value"
-        )
-        try expect(
-            UpdateCheckSource.settingsToggle.diagnosticLabel,
-            equals: "settings toggle",
-            "settings-toggle update checks should label themselves distinctly in diagnostics"
-        )
-    }
-
-    private static func testUpdateHelperScript() throws {
-        try expect(
-            shellSingleQuoted("a'b"),
-            equals: "'a'\"'\"'b'",
-            "shell quoting should preserve embedded single quotes"
-        )
-        try expect(
-            (UPDATE_HELPER_LOG_PATH as NSString).deletingLastPathComponent,
-            equals: (NSHomeDirectory() as NSString).appendingPathComponent("Library/Logs"),
-            "update helper log should live in the user's log directory"
-        )
-        let updateEnv = updateProcessEnvironment(current: [
-            "LANG": "C\nbad",
-            "USER": "shepot-user",
-            "LOGNAME": "shepot-logname",
-            "__CF_USER_TEXT_ENCODING": "0x1F5:0x0:0x0",
-            "BASH_ENV": "/tmp/pwn.sh",
-            "ENV": "/tmp/pwn.sh",
-            "SHELLOPTS": "xtrace",
-            "RUBYOPT": "-r/tmp/pwn.rb",
-            "HOMEBREW_BOTTLE_DOMAIN": "https://example.test",
-        ])
-        try expect(updateEnv["HOME"], equals: Optional(NSHomeDirectory()),
-                   "update environment should set HOME explicitly")
-        try expect(updateEnv["PATH"],
-                   equals: Optional("/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"),
-                   "update environment should use a deterministic PATH")
-        try expect(updateEnv["LANG"], equals: Optional("en_US.UTF-8"),
-                   "update environment should reject unsafe locale values")
-        try expect(updateEnv["USER"], equals: Optional("shepot-user"),
-                   "update environment should preserve a safe USER value")
-        try expect(updateEnv["LOGNAME"], equals: Optional("shepot-logname"),
-                   "update environment should preserve a safe LOGNAME value")
-        for key in ["BASH_ENV", "ENV", "SHELLOPTS", "RUBYOPT", "HOMEBREW_BOTTLE_DOMAIN"] {
-            try expect(updateEnv[key], equals: String?.none,
-                       "update environment should not inherit \(key)")
-        }
+    private static func testProcessEnvironment() throws {
         let systemEnv = systemToolProcessEnvironment(current: [
             "LANG": "en_GB.UTF-8",
             "USER": "shepot-user",
@@ -23080,395 +20757,6 @@ private enum ShepotSelfTest {
             try expect(systemEnv[key], equals: String?.none,
                        "system tool environment should not inherit \(key)")
         }
-
-        let script = updateHelperScript(pid: 123,
-                                        brewPath: "/opt/homebrew/bin/brew",
-                                        targetVersion: "9.8.7",
-                                        statePath: "/tmp/shepot-update.state",
-                                        appPath: "/Applications/Shepot.app",
-                                        releasesPageURL: "https://example.test/releases")
-        for fragment in [
-            "umask 077",
-            "TARGET_VERSION='9.8.7'",
-            "STATE_PATH='/tmp/shepot-update.state'",
-            "SHEPOT_PID=123",
-            "SCRIPT_PATH=\"$0\"",
-            "trap cleanup EXIT",
-            "/bin/rm -f \"$SCRIPT_PATH\"",
-            "printf '[%s] %s\\n' \"$(timestamp)\" \"$*\"",
-            "printf '%s\\t%s\\n' \"$phase\" \"$message\" >\"$tmp\"",
-            "CASK_TAP='kuziukov/shepot'",
-            "CASK_TOKEN='kuziukov/shepot/shepot'",
-            "CASK_INSTALLED_TOKEN='shepot'",
-            "PlistBuddy -c \"Print :CFBundleShortVersionString\"",
-            "version_at_least \"$installed\" \"$TARGET_VERSION\"",
-            "state \"preparing\" \"Preparing Homebrew for Shepot v$TARGET_VERSION...\"",
-            "state \"downloading\" \"Downloading Shepot v$TARGET_VERSION...\"",
-            "state \"installing\" \"Installing Shepot v$TARGET_VERSION...\"",
-            "run_brew tap \"$CASK_TAP\"",
-            "run_brew update --force",
-            "run_brew fetch --cask --force \"$CASK_TOKEN\"",
-            "run_brew upgrade --cask --force --appdir=\"$APP_DIR\" \"$CASK_TOKEN\"",
-            "run_brew reinstall --cask --force --appdir=\"$APP_DIR\" \"$CASK_TOKEN\"",
-            "installed_target_version",
-            "sleep 2",
-            "state \"complete\" \"Shepot v$TARGET_VERSION is installed.\"",
-            "/usr/bin/open \"$APP_PATH\""
-        ] {
-            guard script.contains(fragment) else {
-                throw SelfTestFailure.failed("update helper script missing fragment: \(fragment)")
-            }
-        }
-        for fragment in ["LOG=", ">>\"$LOG\"", ">\"$LOG\"", "prepare_log"] {
-            guard !script.contains(fragment) else {
-                throw SelfTestFailure.failed("update helper script should not reopen a log path: \(fragment)")
-            }
-        }
-
-        let directScript = shepotDirectUpdateHelperScript(
-            pid: 123,
-            targetVersion: "9.8.7",
-            statePath: "/tmp/shepot-update.state",
-            stagedAppPath: "/tmp/work/release/Shepot.app",
-            workDirectory: "/tmp/work",
-            backupAppPath: "/Applications/.Shepot-update-backup-test.app",
-            appPath: "/Applications/Shepot.app",
-            language: .english
-        )
-        for fragment in [
-            "PANEL_PID=123",
-            "TARGET_VERSION='9.8.7'",
-            "STAGED_APP='/tmp/work/release/Shepot.app'",
-            "BACKUP_APP='/Applications/.Shepot-update-backup-test.app'",
-            "wait_for_panel_exit || rollback",
-            "launchctl bootout \"$SERVICE\"",
-            "/bin/mv \"$APP_PATH\" \"$BACKUP_APP\" || rollback",
-            "/usr/bin/ditto \"$STAGED_APP\" \"$APP_PATH\" || rollback",
-            "/usr/bin/codesign --verify --deep --strict \"$APP_PATH\"",
-            "if [ -d \"$BACKUP_APP\" ]; then",
-            "state \"complete\" 'Shepot v9.8.7 is installed.'",
-        ] {
-            guard directScript.contains(fragment) else {
-                throw SelfTestFailure.failed("direct update helper missing fragment: \(fragment)")
-            }
-        }
-        let directTmp = URL(fileURLWithPath: NSTemporaryDirectory())
-            .appendingPathComponent("shepot-direct-update-self-test-\(UUID().uuidString).sh")
-        try directScript.write(to: directTmp, atomically: true, encoding: .utf8)
-        defer { try? FileManager.default.removeItem(at: directTmp) }
-        let directProc = Process()
-        directProc.executableURL = URL(fileURLWithPath: "/bin/bash")
-        directProc.arguments = ["-n", directTmp.path]
-        directProc.standardOutput = Pipe()
-        directProc.standardError = Pipe()
-        try directProc.run()
-        directProc.waitUntilExit()
-        guard directProc.terminationStatus == 0 else {
-            throw SelfTestFailure.failed("direct update helper script should pass bash -n")
-        }
-
-        let tmp = URL(fileURLWithPath: NSTemporaryDirectory())
-            .appendingPathComponent("shepot-update-self-test-\(UUID().uuidString).sh")
-        try script.write(to: tmp, atomically: true, encoding: .utf8)
-        defer { try? FileManager.default.removeItem(at: tmp) }
-
-        let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: "/bin/bash")
-        proc.arguments = ["-n", tmp.path]
-        proc.standardOutput = Pipe()
-        proc.standardError = Pipe()
-        try proc.run()
-        proc.waitUntilExit()
-        guard proc.terminationStatus == 0 else {
-            throw SelfTestFailure.failed("update helper script should pass bash -n")
-        }
-
-        let fm = FileManager.default
-        let helperRoot = URL(fileURLWithPath: NSTemporaryDirectory())
-            .appendingPathComponent("shepot-update-helper-test-\(UUID().uuidString)", isDirectory: true)
-        try fm.createDirectory(at: helperRoot, withIntermediateDirectories: false)
-        defer { try? fm.removeItem(at: helperRoot) }
-
-        let helperPath = try writePrivateUpdateHelperScript(script,
-                                                            directory: helperRoot.path,
-                                                            fileName: "helper.sh")
-        var createdStat = stat()
-        guard lstat(helperPath, &createdStat) == 0 else {
-            throw SelfTestFailure.failed("update helper script file should exist")
-        }
-        try expect((createdStat.st_mode & S_IFMT) == S_IFREG,
-                   equals: true,
-                   "update helper script should be a regular file")
-        try expect(Int(createdStat.st_mode & mode_t(0o777)),
-                   equals: 0o600,
-                   "update helper script should be private to the current user")
-        try expect(Int(createdStat.st_nlink),
-                   equals: 1,
-                   "update helper script should not be hard-linked")
-        try expect(
-            String(data: try Data(contentsOf: URL(fileURLWithPath: helperPath)), encoding: .utf8),
-            equals: script,
-            "update helper script file should contain the generated script"
-        )
-
-        let existing = helperRoot.appendingPathComponent("existing.sh")
-        try Data("existing\n".utf8).write(to: existing)
-        var existingRejected = false
-        do {
-            _ = try writePrivateUpdateHelperScript("bad",
-                                                   directory: helperRoot.path,
-                                                   fileName: "existing.sh")
-        } catch {
-            existingRejected = true
-        }
-        try expect(existingRejected, equals: true,
-                   "update helper script writer should reject existing files")
-        try expect(
-            String(data: try Data(contentsOf: existing), encoding: .utf8),
-            equals: "existing\n",
-            "update helper script writer should leave existing files untouched"
-        )
-
-        let target = helperRoot.appendingPathComponent("target.sh")
-        try Data("target\n".utf8).write(to: target)
-        let link = helperRoot.appendingPathComponent("linked.sh")
-        try fm.createSymbolicLink(at: link, withDestinationURL: target)
-        var symlinkRejected = false
-        do {
-            _ = try writePrivateUpdateHelperScript("bad",
-                                                   directory: helperRoot.path,
-                                                   fileName: "linked.sh")
-        } catch {
-            symlinkRejected = true
-        }
-        try expect(symlinkRejected, equals: true,
-                   "update helper script writer should reject leaf symlinks")
-        try expect(
-            String(data: try Data(contentsOf: target), encoding: .utf8),
-            equals: "target\n",
-            "update helper script writer should leave symlink targets untouched"
-        )
-
-        let preferredLog = helperRoot.appendingPathComponent("Shepot-update.log")
-        let helperLog = try openPrivateUpdateHelperLog(preferredPath: preferredLog.path,
-                                                       fallbackDirectory: helperRoot.path)
-        helperLog.handle.write(Data("log\n".utf8))
-        helperLog.handle.closeFile()
-        try expect(helperLog.path, equals: preferredLog.path,
-                   "update helper log should use the preferred path when safe")
-        var logStat = stat()
-        guard lstat(preferredLog.path, &logStat) == 0 else {
-            throw SelfTestFailure.failed("update helper log file should exist")
-        }
-        try expect((logStat.st_mode & S_IFMT) == S_IFREG,
-                   equals: true,
-                   "update helper log should be a regular file")
-        try expect(Int(logStat.st_mode & mode_t(0o777)),
-                   equals: 0o600,
-                   "update helper log should be private to the current user")
-        try expect(Int(logStat.st_nlink),
-                   equals: 1,
-                   "update helper log should not be hard-linked")
-        try expect(
-            String(data: try Data(contentsOf: preferredLog), encoding: .utf8),
-            equals: "log\n",
-            "update helper log should receive helper output"
-        )
-
-        let linkedLogTarget = helperRoot.appendingPathComponent("linked-log-target.log")
-        try Data("target log\n".utf8).write(to: linkedLogTarget)
-        let linkedLog = helperRoot.appendingPathComponent("linked-log.log")
-        try fm.createSymbolicLink(at: linkedLog, withDestinationURL: linkedLogTarget)
-        let fallbackForSymlink = try openPrivateUpdateHelperLog(preferredPath: linkedLog.path,
-                                                                fallbackDirectory: helperRoot.path)
-        fallbackForSymlink.handle.write(Data("fallback\n".utf8))
-        fallbackForSymlink.handle.closeFile()
-        try expect(fallbackForSymlink.path == linkedLog.path,
-                   equals: false,
-                   "update helper log should fall back when preferred path is a symlink")
-        try expect(
-            String(data: try Data(contentsOf: linkedLogTarget), encoding: .utf8),
-            equals: "target log\n",
-            "update helper log fallback should leave symlink targets untouched"
-        )
-
-        let hardLogTarget = helperRoot.appendingPathComponent("hard-log-target.log")
-        try Data("hard target\n".utf8).write(to: hardLogTarget)
-        let hardLog = helperRoot.appendingPathComponent("hard-log.log")
-        try fm.linkItem(at: hardLogTarget, to: hardLog)
-        let fallbackForHardLink = try openPrivateUpdateHelperLog(preferredPath: hardLog.path,
-                                                                 fallbackDirectory: helperRoot.path)
-        fallbackForHardLink.handle.write(Data("hard fallback\n".utf8))
-        fallbackForHardLink.handle.closeFile()
-        try expect(fallbackForHardLink.path == hardLog.path,
-                   equals: false,
-                   "update helper log should fall back when preferred path is hard-linked")
-        try expect(
-            String(data: try Data(contentsOf: hardLogTarget), encoding: .utf8),
-            equals: "hard target\n",
-            "update helper log fallback should leave hard-linked targets untouched"
-        )
-    }
-
-    private static func testDirectUpdateReplacement(releaseFixtures: (URL, URL)? = nil) throws {
-        let fileManager = FileManager.default
-        let root = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
-            .appendingPathComponent("shepot-update-replacement-test-\(UUID().uuidString)",
-                                    isDirectory: true)
-        let applications = root.appendingPathComponent("Applications", isDirectory: true)
-        let currentApp = applications.appendingPathComponent("Shepot.app", isDirectory: true)
-        let workDirectory = root.appendingPathComponent("work", isDirectory: true)
-        let stagedApp = workDirectory
-            .appendingPathComponent("release", isDirectory: true)
-            .appendingPathComponent("Shepot.app", isDirectory: true)
-        let backupApp = applications.appendingPathComponent(".Shepot-update-backup.app",
-                                                             isDirectory: true)
-        let statePath = root.appendingPathComponent("state.txt")
-        let helperPath = root.appendingPathComponent("helper.sh")
-        try fileManager.createDirectory(at: applications, withIntermediateDirectories: true)
-        let targetVersion: String
-        if let (installed, candidate) = releaseFixtures {
-            try UpdateSigning.validateUpgrade(from: installed, to: candidate)
-            try ShepotUpdateInstaller.validateApp(at: installed, expectedVersion: "0.2.48")
-            targetVersion = "0.2.49"
-            try ShepotUpdateInstaller.validateApp(at: candidate, expectedVersion: targetVersion)
-            try fileManager.copyItem(at: installed, to: currentApp)
-            try fileManager.createDirectory(at: stagedApp.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try fileManager.copyItem(at: candidate, to: stagedApp)
-        } else {
-            targetVersion = "9.8.7"
-            try makeSyntheticSignedUpdateApp(at: currentApp, version: "1.0.0")
-            try makeSyntheticSignedUpdateApp(at: stagedApp, version: targetVersion)
-        }
-        try Data("starting\tStarting update…\n".utf8).write(to: statePath)
-        defer { try? fileManager.removeItem(at: root) }
-
-        let script = shepotDirectUpdateHelperScript(
-            pid: Int32.max,
-            targetVersion: targetVersion,
-            statePath: statePath.path,
-            stagedAppPath: stagedApp.path,
-            workDirectory: workDirectory.path,
-            backupAppPath: backupApp.path,
-            appPath: currentApp.path,
-            language: .english,
-            agentLabel: "com.kuziukov.shepot.self-test.\(UUID().uuidString)",
-            relaunch: false
-        )
-        try script.write(to: helperPath, atomically: true, encoding: .utf8)
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/bin/bash")
-        process.arguments = [helperPath.path]
-        let output = Pipe()
-        process.standardOutput = output
-        process.standardError = output
-        try process.run()
-        process.waitUntilExit()
-        let processOutput = String(data: output.fileHandleForReading.readDataToEndOfFile(),
-                                   encoding: .utf8) ?? ""
-        guard process.terminationStatus == 0 else {
-            throw SelfTestFailure.failed("direct update replacement failed: \(processOutput)")
-        }
-
-        try ShepotUpdateInstaller.validateApp(at: currentApp,
-                                                     expectedVersion: targetVersion)
-        try expect(fileManager.fileExists(atPath: backupApp.path), equals: false,
-                   "successful direct update should remove its backup")
-        try expect(fileManager.fileExists(atPath: workDirectory.path), equals: false,
-                   "successful direct update should remove staged files")
-        try expect(UpdateProgressState.read(from: statePath.path)?.phase,
-                   equals: Optional("complete"),
-                   "successful direct update should report completion")
-    }
-
-    private static func makeSyntheticSignedUpdateApp(at appURL: URL,
-                                                     version: String) throws {
-        guard let sourceExecutable = Bundle.main.executableURL else {
-            throw SelfTestFailure.failed("self-test executable URL is unavailable")
-        }
-        let fileManager = FileManager.default
-        let executableDirectory = appURL.appendingPathComponent("Contents/MacOS", isDirectory: true)
-        try fileManager.createDirectory(at: executableDirectory, withIntermediateDirectories: true)
-        let executableURL = executableDirectory.appendingPathComponent("Shepot")
-        try fileManager.copyItem(at: sourceExecutable, to: executableURL)
-        try fileManager.setAttributes([.posixPermissions: 0o755],
-                                      ofItemAtPath: executableURL.path)
-        let info: [String: Any] = [
-            "CFBundleExecutable": "Shepot",
-            "CFBundleIdentifier": "com.kuziukov.shepot",
-            "CFBundleName": "Shepot",
-            "CFBundlePackageType": "APPL",
-            "CFBundleShortVersionString": version,
-            "CFBundleVersion": "1",
-        ]
-        let infoData = try PropertyListSerialization.data(fromPropertyList: info,
-                                                          format: .xml,
-                                                          options: 0)
-        try infoData.write(to: appURL.appendingPathComponent("Contents/Info.plist"))
-        let signing = ShepotAgentService.run("/usr/bin/codesign",
-                                                   ["--force", "--deep", "--sign", "-", appURL.path])
-        guard signing.status == 0 else {
-            throw SelfTestFailure.failed("could not sign synthetic update app: \(signing.output)")
-        }
-    }
-
-    private static func testUpdateProgressState() throws {
-        let launch = UpdateProgressLaunch(arguments: [
-            UPDATE_PROGRESS_ARGUMENT,
-            "/tmp/shepot.state",
-            "/tmp/shepot.log",
-            "9.8.7",
-            "/tmp/\(UPDATE_PROGRESS_APP_PREFIX)test.app",
-        ])
-        try expect(launch != nil, equals: true,
-                   "update progress launch arguments should parse")
-        try expect(launch?.targetVersion, equals: Optional("9.8.7"),
-                   "update progress launch should retain target version")
-        try expect(
-            UpdateProgressLaunch(arguments: [UPDATE_PROGRESS_ARGUMENT, "", "/tmp/shepot.log", "9.8.7", "/tmp/app"]) != nil,
-            equals: false,
-            "update progress launch should reject empty paths"
-        )
-
-        let statePath = try createPrivateUpdateProgressStateFile()
-        defer { try? FileManager.default.removeItem(atPath: statePath) }
-
-        var st = stat()
-        guard lstat(statePath, &st) == 0 else {
-            throw SelfTestFailure.failed("update progress state file should exist")
-        }
-        try expect((st.st_mode & S_IFMT) == S_IFREG, equals: true,
-                   "update progress state file should be regular")
-        try expect(Int(st.st_nlink), equals: 1,
-                   "update progress state file should not be hard-linked")
-        try expect(Int(st.st_mode & mode_t(0o777)), equals: 0o600,
-                   "update progress state file should be private to the current user")
-
-        let initial = UpdateProgressState.read(from: statePath)
-        try expect(initial?.phase, equals: Optional("starting"),
-                   "update progress state should default to starting")
-        try expect(initial?.message, equals: Optional("Starting update..."),
-                   "update progress state should default to the startup message")
-
-        try writePrivateUpdateProgressState(phase: "failed\tbad",
-                                            message: "Line 1\nLine 2",
-                                            to: statePath)
-        let failed = UpdateProgressState.read(from: statePath)
-        try expect(failed?.phase, equals: Optional("failed bad"),
-                   "update progress state should sanitize tab characters in phases")
-        try expect(failed?.message, equals: Optional("Line 1 Line 2"),
-                   "update progress state should sanitize newlines in messages")
-
-        let safeCleanupPath = (NSTemporaryDirectory() as NSString)
-            .appendingPathComponent("\(UPDATE_PROGRESS_APP_PREFIX)test.app")
-        try expect(isSafeUpdateProgressCleanupPath(safeCleanupPath), equals: true,
-                   "update progress cleanup should allow copied temp app bundles")
-        try expect(isSafeUpdateProgressCleanupPath("/Applications/Shepot.app"), equals: false,
-                   "update progress cleanup should reject non-temp app bundles")
-        let unsafeTempPath = (NSTemporaryDirectory() as NSString)
-            .appendingPathComponent("Shepot.app")
-        try expect(isSafeUpdateProgressCleanupPath(unsafeTempPath), equals: false,
-                   "update progress cleanup should reject temp app bundles without the copied-helper prefix")
     }
 
     private static func testHostileRegistryEnvDetection() throws {
@@ -24860,16 +22148,6 @@ private func hotkeyIsModifierPrefix(_ prefix: HotkeyChoice,
     return shortcut.requiredModifiers.contains(prefixMask)
 }
 
-private enum ControlPanelUpdateState: Equatable, Sendable {
-    /// Opening the panel never contacts the network; checks are manual.
-    case notChecked
-    case checking
-    case upToDate(String)
-    case available(GitHubRelease)
-    case preparing(version: String, phase: String)
-    case failed(String)
-}
-
 private func settingsWindowContentHeight(visibleScreenHeight: CGFloat?) -> CGFloat {
     guard let visibleScreenHeight else { return 760 }
     return max(520, min(760, visibleScreenHeight - 80))
@@ -24886,8 +22164,6 @@ private final class ShepotControlPanelApp: NSObject, NSApplicationDelegate, NSWi
     private var settingsWindow: NSWindow?
     private var refreshTimer: Timer?
     private var serviceOperation: ControlPanelServiceOperation?
-    private var updateTask: Task<Void, Never>?
-    private var updateState: ControlPanelUpdateState = .notChecked
     private var lastRenderFingerprint = ""
     private let settings: Settings
     private weak var paletteActionsContainer: NSStackView?
@@ -24930,7 +22206,19 @@ private final class ShepotControlPanelApp: NSObject, NSApplicationDelegate, NSWi
         }
         if settings.agentEnabled && !ShepotAgentService.isAgentLoadedOrRunning() {
             beginServiceOperation(.starting)
+        } else if settings.agentEnabled, agentRunsPreviousBuild() {
+            // Sparkle relaunches this panel after replacing the bundle, but
+            // launchd may already have restarted the agent from the old one.
+            log("control panel restarting agent built as \(AgentRuntimeStateStore.read()?.bundleVersion ?? "?")")
+            beginServiceOperation(.restarting)
         }
+    }
+
+    private func agentRunsPreviousBuild() -> Bool {
+        guard Bundle.main.bundlePath == INSTALLED_APP_BUNDLE_PATH,
+              ShepotAgentService.isAgentRunning(),
+              let running = AgentRuntimeStateStore.read()?.bundleVersion else { return false }
+        return running != currentBundleVersionLabel()
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -24952,8 +22240,6 @@ private final class ShepotControlPanelApp: NSObject, NSApplicationDelegate, NSWi
         hotkeyRecorder = nil
         refreshTimer?.invalidate()
         refreshTimer = nil
-        updateTask?.cancel()
-        updateTask = nil
         ShepotControlPanelRegistry.clearCurrentPanel()
     }
 
@@ -25099,7 +22385,6 @@ private final class ShepotControlPanelApp: NSObject, NSApplicationDelegate, NSWi
                 state?.isTranscribing == true ? "transcribing" : "not-transcribing",
                 localModelDownloads.isRunning ? "downloading-model" : "not-downloading-model",
                 serviceOperation?.rawValue ?? "idle",
-                updateStateFingerprint(),
                 ShepotAgentService.isAgentRunning() ? "running" : "stopped",
                 stateToken,
                 permissions,
@@ -25118,23 +22403,6 @@ private final class ShepotControlPanelApp: NSObject, NSApplicationDelegate, NSWi
                 settings.recordingHUDSize.rawValue,
                 settings.recordingHUDVisualStyle.rawValue,
                 permissionClickCount.description].joined(separator: "::")
-    }
-
-    private func updateStateFingerprint() -> String {
-        switch updateState {
-        case .notChecked:
-            return "not-checked"
-        case .checking:
-            return "checking"
-        case .upToDate(let version):
-            return "current:\(version)"
-        case .available(let release):
-            return "available:\(release.version)"
-        case .preparing(let version, let phase):
-            return "preparing:\(version):\(phase)"
-        case .failed(let message):
-            return "failed:\(message)"
-        }
     }
 
     private func makeContentView() -> NSView {
@@ -25771,45 +23039,18 @@ private final class ShepotControlPanelApp: NSObject, NSApplicationDelegate, NSWi
                                                    action: Selector?,
                                                    buttonEnabled: Bool,
                                                    buttonToolTip: String?) {
-        switch updateState {
-        case .notChecked:
-            return ("info.circle", .secondaryLabelColor,
-                    t("Версия v\(currentBundleVersion())", "Version v\(currentBundleVersion())"),
-                    t("Обновления проверяются только по кнопке",
-                      "Updates are checked only on request"),
-                    t("Проверить", "Check"), #selector(updateButtonClicked(_:)), true,
-                    t("Проверить GitHub Releases", "Check GitHub Releases"))
-        case .checking:
-            return ("arrow.triangle.2.circlepath", .systemBlue,
-                    t("Проверяю обновления", "Checking for updates"),
-                    t("Установлена v\(currentBundleVersion())", "Installed v\(currentBundleVersion())"),
-                    nil, nil, false, nil)
-        case .upToDate:
-            return ("checkmark.circle.fill", .systemGreen,
-                    t("Shepot актуален", "Shepot is up to date"),
-                    t("Установлена последняя версия v\(currentBundleVersion())",
-                      "Latest version v\(currentBundleVersion()) is installed"),
-                    t("Проверить", "Check"), #selector(updateButtonClicked(_:)), true,
-                    t("Проверить GitHub Releases ещё раз", "Check GitHub Releases again"))
-        case .available(let release):
-            return ("arrow.down.circle.fill", .systemBlue,
-                    t("Доступна версия v\(release.version)", "Version v\(release.version) is available"),
-                    t("Скачается, проверится и установится автоматически",
-                      "Downloads, verifies, and installs automatically"),
-                    t("Обновить", "Update"), #selector(updateButtonClicked(_:)), serviceOperation == nil,
-                    t("Обновить Shepot до v\(release.version) одной кнопкой",
-                      "Update Shepot to v\(release.version) with one click"))
-        case .preparing(let version, let phase):
-            return ("arrow.down.circle", .systemBlue,
-                    t("Обновляю до v\(version)", "Updating to v\(version)"),
-                    phase, nil, nil, false, nil)
-        case .failed(let message):
-            return ("exclamationmark.triangle.fill", .systemRed,
-                    t("Обновление не проверено", "Update check failed"),
-                    message,
-                    t("Повторить", "Retry"), #selector(updateButtonClicked(_:)), true,
-                    t("Повторить проверку обновлений", "Retry the update check"))
-        }
+        // Sparkle runs in the agent and shows its own update window; the
+        // panel only asks it to check.
+        let agentRunning = ShepotAgentService.isAgentRunning()
+        return ("info.circle", .secondaryLabelColor,
+                t("Версия v\(currentBundleVersion())", "Version v\(currentBundleVersion())"),
+                agentRunning
+                    ? t("Обновления проверяются только по кнопке",
+                        "Updates are checked only on request")
+                    : t("Проверка обновлений доступна, когда служба запущена",
+                        "Update checks need the running service"),
+                t("Проверить", "Check"), #selector(updateButtonClicked(_:)), agentRunning,
+                t("Проверить наличие новой версии", "Check for a newer version"))
     }
 
     private func compactPrivacyFooter() -> NSView {
@@ -25892,187 +23133,6 @@ private final class ShepotControlPanelApp: NSObject, NSApplicationDelegate, NSWi
                 t("Хоткей не работает, пока служба не запущена.",
                   "The shortcut is unavailable until the service starts."),
                 settings.agentEnabled ? .systemRed : .secondaryLabelColor)
-    }
-
-    private func checkForUpdates() {
-        updateTask?.cancel()
-        updateState = .checking
-        refresh(force: true)
-        updateTask = Task { [weak self] in
-            let outcome = await UpdateCheck.fetchLatest()
-            guard !Task.isCancelled, let self else { return }
-            self.updateTask = nil
-            switch outcome {
-            case .success(let release):
-                self.settings.lastUpdateCheckAt = Date()
-                self.settings.lastUpdateCheckSource = .manual
-                self.settings.lastUpdateCheckVersion = release.version
-                if isNewer(release.version, than: currentBundleVersion()) {
-                    self.settings.lastUpdateCheckResult = .available
-                    self.updateState = .available(release)
-                } else {
-                    self.settings.lastUpdateCheckResult = .upToDate
-                    self.updateState = .upToDate(currentBundleVersion())
-                }
-            case .failure(let failure):
-                self.settings.lastUpdateCheckAt = Date()
-                self.settings.lastUpdateCheckSource = .manual
-                self.settings.lastUpdateCheckResult = .failed
-                self.updateState = .failed(self.localizedUpdateFailure(failure))
-            }
-            self.lastRenderFingerprint = ""
-            self.refresh(force: true)
-        }
-    }
-
-    private func localizedUpdateFailure(_ failure: UpdateCheckFailure) -> String {
-        guard language == .russian else { return manualUpdateCheckFailureText(failure) }
-        switch failure {
-        case .network:
-            return "Не удалось связаться с GitHub. Проверьте интернет и повторите попытку."
-        case .httpStatus(403):
-            return "GitHub временно ограничил проверку обновлений. Повторите через несколько минут."
-        case .httpStatus(let code):
-            return "GitHub вернул ошибку HTTP \(code). Повторите попытку позже."
-        case .unexpectedResponse:
-            return "GitHub вернул ответ, который Shepot не смог проверить."
-        }
-    }
-
-    private func beginInAppUpdate(for release: GitHubRelease) {
-        guard updateTask == nil else { return }
-        let version = release.version
-        updateState = .preparing(
-            version: version,
-            phase: t("Получаю защищённый манифест обновления…",
-                     "Fetching the verified update manifest…")
-        )
-        refresh(force: true)
-        updateTask = Task { [weak self] in
-            guard let self else { return }
-            do {
-                let manifest = try await ShepotUpdateInstaller.fetchManifest(
-                    expectedVersion: version
-                )
-                guard !Task.isCancelled else { return }
-                self.updateState = .preparing(
-                    version: version,
-                    phase: self.t("Скачиваю архив и проверяю SHA-256…",
-                                  "Downloading the archive and verifying SHA-256…")
-                )
-                self.refresh(force: true)
-                let prepared = try await ShepotUpdateInstaller.prepare(manifest: manifest)
-                guard !Task.isCancelled else {
-                    try? FileManager.default.removeItem(at: prepared.workDirectory)
-                    return
-                }
-                self.updateState = .preparing(
-                    version: version,
-                    phase: self.t("Архив проверен. Запускаю установку…",
-                                  "The archive is verified. Starting installation…")
-                )
-                self.refresh(force: true)
-                try self.launchPreparedUpdate(prepared)
-            } catch {
-                self.updateTask = nil
-                let message = (error as? ShepotUpdateInstallerError)?
-                    .message(language: self.language) ?? error.localizedDescription
-                self.updateState = .failed(message)
-                self.lastRenderFingerprint = ""
-                self.refresh(force: true)
-            }
-        }
-    }
-
-    private func launchPreparedUpdate(_ prepared: PreparedShepotUpdate) throws {
-        let statePath = try createPrivateUpdateProgressStateFile()
-        let helperLog = try openPrivateUpdateHelperLog()
-        let appURL = Bundle.main.bundleURL
-        let backupURL = appURL.deletingLastPathComponent()
-            .appendingPathComponent(".Shepot-update-backup-\(UUID().uuidString).app",
-                                    isDirectory: true)
-        let script = shepotDirectUpdateHelperScript(
-            pid: getpid(),
-            targetVersion: prepared.version,
-            statePath: statePath,
-            stagedAppPath: prepared.stagedAppURL.path,
-            workDirectory: prepared.workDirectory.path,
-            backupAppPath: backupURL.path,
-            appPath: appURL.path,
-            language: language
-        )
-        let helperPath = try writePrivateUpdateHelperScript(script)
-
-        let progressAppPath: String
-        do {
-            progressAppPath = try launchUpdateProgressApp(
-                statePath: statePath,
-                logPath: helperLog.path,
-                targetVersion: prepared.version
-            )
-        } catch {
-            try? FileManager.default.removeItem(atPath: helperPath)
-            try? FileManager.default.removeItem(atPath: statePath)
-            try? FileManager.default.removeItem(at: prepared.workDirectory)
-            helperLog.handle.closeFile()
-            throw error
-        }
-
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/bin/bash")
-        process.arguments = [helperPath]
-        process.environment = systemToolProcessEnvironment()
-        process.standardOutput = helperLog.handle
-        process.standardError = helperLog.handle
-        do {
-            try process.run()
-        } catch {
-            try? FileManager.default.removeItem(atPath: helperPath)
-            try? FileManager.default.removeItem(atPath: statePath)
-            try? FileManager.default.removeItem(at: prepared.workDirectory)
-            try? FileManager.default.removeItem(atPath: progressAppPath)
-            helperLog.handle.closeFile()
-            throw error
-        }
-
-        updateTask = nil
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
-            NSApp.terminate(nil)
-        }
-    }
-
-    private func launchUpdateProgressApp(statePath: String,
-                                         logPath: String,
-                                         targetVersion: String) throws -> String {
-        let sourceAppURL = Bundle.main.bundleURL
-        guard sourceAppURL.pathExtension == "app",
-              let executableName = Bundle.main.executableURL?.lastPathComponent else {
-            throw posixError(EINVAL)
-        }
-        let progressAppURL = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
-            .appendingPathComponent("\(UPDATE_PROGRESS_APP_PREFIX)\(UUID().uuidString).app",
-                                    isDirectory: true)
-        try FileManager.default.copyItem(at: sourceAppURL, to: progressAppURL)
-        let executableURL = progressAppURL
-            .appendingPathComponent("Contents/MacOS", isDirectory: true)
-            .appendingPathComponent(executableName)
-        let process = Process()
-        process.executableURL = executableURL
-        process.arguments = [
-            UPDATE_PROGRESS_ARGUMENT,
-            statePath,
-            logPath,
-            targetVersion,
-            progressAppURL.path,
-        ]
-        process.environment = systemToolProcessEnvironment()
-        do {
-            try process.run()
-            return progressAppURL.path
-        } catch {
-            try? FileManager.default.removeItem(at: progressAppURL)
-            throw error
-        }
     }
 
     private func statusRow(title: String,
@@ -27840,14 +24900,12 @@ private final class ShepotControlPanelApp: NSObject, NSApplicationDelegate, NSWi
     }
 
     @objc private func updateButtonClicked(_ sender: NSButton) {
-        switch updateState {
-        case .available(let release):
-            beginInAppUpdate(for: release)
-        case .checking, .preparing:
-            return
-        case .notChecked, .upToDate, .failed:
-            checkForUpdates()
-        }
+        DistributedNotificationCenter.default().postNotificationName(
+            CHECK_FOR_UPDATES_NOTIFICATION,
+            object: nil,
+            userInfo: nil,
+            deliverImmediately: true
+        )
     }
 
     @objc private func startAgentClicked(_ sender: NSButton) {
@@ -28549,10 +25607,6 @@ if let diagnosticResult = runAudioCaptureDiagnostic(arguments: launchArguments) 
         fputs("HUD export failed: \(error.localizedDescription)\n", stderr)
         exit(EXIT_FAILURE)
     }
-} else if let launch = UpdateProgressLaunch(arguments: launchArguments) {
-    let delegate = UpdateProgressAppDelegate(launch: launch)
-    app.delegate = delegate
-    app.run()
 } else if launchArguments.contains(AGENT_ARGUMENT) {
     let instanceLock: AgentInstanceLock
     do {
