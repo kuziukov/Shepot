@@ -17,8 +17,7 @@ jobs:
         run: ./scripts/check.sh
       - name: Swift self-tests
         run: |
-          swift run -c debug --package-path swift Shepot --self-test all
-          swift run -c debug --package-path swift Shepot --self-test visual-style
+          scripts/self-test.sh all visual-style
       - name: Build app bundle
         run: ./scripts/build-app.sh "$RUNNER_TEMP/Shepot.app"
       - name: Verify app bundle

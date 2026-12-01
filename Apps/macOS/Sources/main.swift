@@ -2446,8 +2446,10 @@ enum ShepotAgentService {
     static var launchDomain: String { "gui/\(getuid())" }
     static var launchService: String { "\(launchDomain)/\(AGENT_LABEL)" }
 
+    /// Always the installed bundle, never `Bundle.main`: a control panel
+    /// started from Xcode's DerivedData must not repoint the LaunchAgent
+    /// at a debug build.
     static func agentExecutablePath() -> String {
-        Bundle.main.executablePath ??
         "\(INSTALLED_APP_BUNDLE_PATH)/Contents/MacOS/Shepot"
     }
 

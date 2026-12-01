@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-MANIFEST="$ROOT/swift/Resources/speech-runtime.json"
+MANIFEST="$ROOT/Apps/macOS/Resources/speech-runtime.json"
 TARGET="$ROOT/dist/speech-runtime/Shepot-SpeechRuntime.tar.gz"
 SHA="$(plutil -extract sha256 raw -o - "$MANIFEST")"
 if [[ -f "$TARGET" && "$(shasum -a 256 "$TARGET" | awk '{print $1}')" == "$SHA" ]]; then

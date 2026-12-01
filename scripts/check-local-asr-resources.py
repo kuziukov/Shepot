@@ -9,7 +9,7 @@ import numpy as np
 import soundfile as sf
 
 ROOT = Path.home() / "Library/Application Support/Shepot/LocalModels"
-SCRIPT = Path(__file__).resolve().parents[1] / "swift/Resources/local-asr.py"
+SCRIPT = Path(__file__).resolve().parents[1] / "Apps/macOS/Resources/local-asr.py"
 
 
 def main():

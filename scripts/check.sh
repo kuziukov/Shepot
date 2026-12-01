@@ -5,10 +5,10 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
 
-bash -n install.sh uninstall.sh scripts/build-app.sh scripts/check.sh scripts/package-model.sh scripts/release-signing.sh scripts/package-release.sh scripts/test-release-signing.sh scripts/test-signed-installer.sh scripts/prepare-runtime-asset.sh scripts/test-release-upgrade.sh
-plutil -lint swift/Info.plist entitlements.plist
+bash -n install.sh uninstall.sh scripts/build-app.sh scripts/check.sh scripts/package-model.sh scripts/release-signing.sh scripts/package-release.sh scripts/test-release-signing.sh scripts/test-signed-installer.sh scripts/prepare-runtime-asset.sh scripts/self-test.sh
+plutil -lint Apps/macOS/Info.plist Apps/macOS/Shepot.entitlements
 
-app_version="$(plutil -extract CFBundleShortVersionString raw -o - swift/Info.plist)"
+app_version="$(plutil -extract CFBundleShortVersionString raw -o - Apps/macOS/Info.plist)"
 installer_version="$(sed -n 's/^RELEASE_VERSION="\([^"]*\)"$/\1/p' install.sh)"
 installer_sha256="$(sed -n 's/^RELEASE_SHA256="\([^"]*\)"$/\1/p' install.sh)"
 installer_model_sha256="$(sed -n 's/^MODEL_RELEASE_SHA256="\([^"]*\)"$/\1/p' install.sh)"
@@ -36,8 +36,8 @@ manifest_sha256="$(plutil -extract installerSha256 raw -o - update.json 2>/dev/n
     exit 1
 }
 
-grep -q 'com.apple.security.device.audio-input' entitlements.plist
-grep -q 'com.apple.security.device.microphone' entitlements.plist
+grep -q 'com.apple.security.device.audio-input' Apps/macOS/Shepot.entitlements
+grep -q 'com.apple.security.device.microphone' Apps/macOS/Shepot.entitlements
 
 ! grep -q 'raw.githubusercontent.com/kuziukov/shepot/main/' README.md
 grep -q 'raw.githubusercontent.com/kuziukov/shepot/v'"$app_version"'/' README.md
@@ -53,7 +53,7 @@ grep -q 'download_with_progress' install.sh
 grep -q 'ensure_speech_model "$WORK_DIR"' install.sh
 grep -q 'EXPECTED_CONTENT_SHA256=' scripts/package-model.sh
 
-settings_save_handler="$(sed -n '/@objc private func saveSettingsClicked/,/private func captureAISettingsFields/p' swift/Sources/Shepot/main.swift)"
+settings_save_handler="$(sed -n '/@objc private func saveSettingsClicked/,/private func captureAISettingsFields/p' Apps/macOS/Sources/main.swift)"
 grep -Fq 'settingsWindow?.performClose(sender)' <<<"$settings_save_handler" || {
     printf 'Settings save handler must close the settings window after a successful save.\n' >&2
     exit 1

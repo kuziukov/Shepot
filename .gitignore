@@ -1,8 +1,9 @@
 .DS_Store
 .build/
-swift/.build/
+build/
 dist/
 *.xcuserstate
 *.p12
 *.pfx
 *.keychain-db
+xcuserdata/

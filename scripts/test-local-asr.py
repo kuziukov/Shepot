@@ -14,7 +14,7 @@ import urllib.error
 import unittest
 from unittest.mock import patch
 
-SCRIPT = Path(__file__).resolve().parents[1] / "swift/Resources/local-asr.py"
+SCRIPT = Path(__file__).resolve().parents[1] / "Apps/macOS/Resources/local-asr.py"
 spec = importlib.util.spec_from_file_location("local_asr", SCRIPT)
 asr = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(asr)

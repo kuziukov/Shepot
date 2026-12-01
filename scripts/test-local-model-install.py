@@ -18,7 +18,7 @@ parser.add_argument("--prepare-only", action="store_true", help="Check dependenc
 args = parser.parse_args()
 if not args.python and not args.packaged_archive:
     parser.error("Provide --python or --packaged-archive")
-script = Path(__file__).resolve().parents[1] / "swift/Resources/local-asr.py"
+script = Path(__file__).resolve().parents[1] / "Apps/macOS/Resources/local-asr.py"
 with tempfile.TemporaryDirectory(prefix="shepot-clean-install-") as directory:
     root = Path(directory)
     tools = root / "unavailable-tools"

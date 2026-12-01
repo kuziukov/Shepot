@@ -218,7 +218,7 @@ curl -fsSL https://raw.githubusercontent.com/kuziukov/shepot/v0.1.0/install.sh |
 xcode-select --install
 git clone https://github.com/kuziukov/shepot.git
 cd Shepot
-swift run -c debug --package-path swift Shepot --self-test all
+scripts/self-test.sh all
 ./scripts/build-app.sh ./dist/Shepot.app
 open ./dist/Shepot.app
 ```
@@ -245,8 +245,8 @@ SIGN_IDENTITY="Apple Development: Your Name (TEAMID)" ./scripts/build-app.sh ./d
 
 ```bash
 bash -n install.sh uninstall.sh scripts/build-app.sh
-plutil -lint swift/Info.plist entitlements.plist
-swift run -c debug --package-path swift Shepot --self-test all
+plutil -lint Apps/macOS/Info.plist Apps/macOS/Shepot.entitlements
+scripts/self-test.sh all
 ./scripts/build-app.sh ./dist/Shepot.app
 codesign --verify --deep --strict ./dist/Shepot.app
 ```

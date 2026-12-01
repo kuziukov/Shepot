@@ -16,11 +16,11 @@ install_archive() {
 }
 install_archive "$ARCHIVE" > "$WORK/first.log" 2>&1 || { cat "$WORK/first.log"; exit 1; }
 plutil -replace CFBundleVersion -string signing-test "$APP/Contents/Info.plist"
-bash "$ROOT/scripts/release-signing.sh" sign "$APP" "$ROOT/entitlements.plist"
+bash "$ROOT/scripts/release-signing.sh" sign "$APP" "$ROOT/Apps/macOS/Shepot.entitlements"
 install_archive "$ARCHIVE" > "$WORK/update.log" 2>&1 || { cat "$WORK/update.log"; exit 1; }
 BEFORE="$(codesign -dv "$APP" 2>&1)"
 ditto -x -k "$ARCHIVE" "$WORK/adhoc"
-codesign --force --sign - --entitlements "$ROOT/entitlements.plist" "$WORK/adhoc/Shepot.app"
+codesign --force --sign - --entitlements "$ROOT/Apps/macOS/Shepot.entitlements" "$WORK/adhoc/Shepot.app"
 ditto -c -k --sequesterRsrc --keepParent "$WORK/adhoc/Shepot.app" "$WORK/adhoc.zip"
 if install_archive "$WORK/adhoc.zip" > "$WORK/rejected.log" 2>&1; then
     printf 'FAIL: installer accepted ad-hoc downgrade\n' >&2; exit 1

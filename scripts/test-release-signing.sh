@@ -4,8 +4,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/shepot-signature-tests.XXXXXX")"
 trap 'rm -r "$WORK"' EXIT
-swift build --package-path "$ROOT/swift"
-BIN_DIR="$(swift build --package-path "$ROOT/swift" --show-bin-path)"
+BIN_DIR="$(dirname "$(bash "$ROOT/scripts/self-test.sh" --build-only)")"
 A="$WORK/a/Shepot.app"
 B="$WORK/b/Shepot.app"
 C="$WORK/c/Shepot.app"

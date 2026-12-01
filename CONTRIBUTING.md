@@ -8,10 +8,10 @@ Before opening a pull request, run:
 
 ```bash
 ./scripts/check.sh
-swift run -c debug --package-path swift Shepot --self-test all
+scripts/self-test.sh all
 ./scripts/build-app.sh ./dist/Shepot.app
 ```
 
-The release version in `swift/Info.plist` and `install.sh` must match. Release
+The release version in `Apps/macOS/Info.plist` and `install.sh` must match. Release
 assets are immutable: publish a new version instead of replacing an existing
 ZIP, then update the pinned SHA-256 in `install.sh`.

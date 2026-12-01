@@ -28,9 +28,7 @@ macOS 14 arm64 wheels, проверяет импорты после перено
 На машине пользователя этот скрипт не запускается.
 
 Проверки: `--self-test packaged-runtime` (распаковка без сети, импорты, кеш,
-сохранность весов, повреждённый архив), `scripts/test-release-upgrade.sh`
-(настоящие архивы 0.2.47 и 0.2.48, рабочий helper замены, подпись, без запуска
-тестовых приложений), `scripts/test-signed-installer.sh` (установщик и отказ при
+сохранность весов, повреждённый архив), `scripts/test-signed-installer.sh` (установщик и отказ при
 смене подписи). Проверка замены архивов не равна нажатию кнопки на другом Mac.
 
 ## Как попробовать
@@ -74,7 +72,7 @@ pip. Системный Python, Homebrew и пользовательские м�
 17 сентября 2026 повторная чистая установка с изолированным окружением прошла за
 132,1 с. Тесты экспорта проверяют отсутствие секретов-сентинелов, права файла 0600,
 повторное чтение, отбрасывание посторонних полей и ограничение размера журнала.
-Запуск: `swift run --package-path swift Shepot --self-test download-diagnostics`.
+Запуск: `scripts/self-test.sh download-diagnostics`.
 
 ### Проверки прежнего установщика зависимостей
 
@@ -168,9 +166,9 @@ pip. Системный Python, Homebrew и пользовательские м�
 Для проверки состояния кнопки и отказов загрузки (debug-сборка):
 
 ```bash
-swift run --package-path swift Shepot --self-test local-model-ui
-swift run --package-path swift Shepot --self-test local-model-lifecycle
-swift run --package-path swift Shepot --self-test runtime-network
+scripts/self-test.sh local-model-ui
+scripts/self-test.sh local-model-lifecycle
+scripts/self-test.sh runtime-network
 ```
 
 `runtime-network` запускает HTTP-сервер только на loopback: успешная передача,
@@ -196,10 +194,10 @@ python3 -B scripts/test-local-model-install.py --python "$HOME/Library/Applicati
 перед передачей такого файла следует удалить личные пути и возможные секреты.
 
 ```bash
-swift run --package-path swift Shepot --self-test all
-swift run --package-path swift Shepot --self-test local-model-protocol
-swift run --package-path swift Shepot --self-test managed-bootstrap
-swift run --package-path swift Shepot --self-test managed-runtime
+scripts/self-test.sh all
+scripts/self-test.sh local-model-protocol
+scripts/self-test.sh managed-bootstrap
+scripts/self-test.sh managed-runtime
 "$HOME/Library/Application Support/Shepot/LocalModels/runtime-v2/bin/python3" -B scripts/test-local-asr.py
 ```
 

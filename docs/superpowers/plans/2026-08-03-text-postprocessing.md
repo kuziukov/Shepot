@@ -25,9 +25,9 @@
 ### Task 1: Pure Final-Period Rule And Shared Processing Path
 
 **Files:**
-- Modify: `swift/Sources/Shepot/main.swift:5836-5863`
-- Test: `swift/Sources/Shepot/main.swift:17089-17120`
-- Test: `swift/Sources/Shepot/main.swift:19821-19880`
+- Modify: `Apps/macOS/Sources/main.swift:5836-5863`
+- Test: `Apps/macOS/Sources/main.swift:17089-17120`
+- Test: `Apps/macOS/Sources/main.swift:19821-19880`
 
 **Interfaces:**
 - Consumes: `processedDictationText(rawTranscript:corrections:removeFillerWords:removeFinalPeriod:language:)` inputs from every transcription completion path.
@@ -57,7 +57,7 @@ try expect(disabled.text, equals: "Привет.", "disabled rule should preserv
 
 - [ ] **Step 2: Run the targeted self-test and verify RED**
 
-Run: `swift run -c debug --package-path swift Shepot --self-test paste`
+Run: `scripts/self-test.sh paste`
 
 Expected: compilation fails because `removingFinalPeriod(from:)` and the new processor argument do not exist.
 
@@ -86,9 +86,9 @@ removeFinalPeriod: settings.removeFinalPeriod,
 Run:
 
 ```bash
-swift run -c debug --package-path swift Shepot --self-test paste
-swift run -c debug --package-path swift Shepot --self-test corrections
-swift run -c debug --package-path swift Shepot --self-test fillers
+scripts/self-test.sh paste
+scripts/self-test.sh corrections
+scripts/self-test.sh fillers
 ```
 
 Expected: all three suites print `PASS`.
@@ -98,14 +98,14 @@ Expected: all three suites print `PASS`.
 ### Task 2: Persisted Setting And Control Panel
 
 **Files:**
-- Modify: `swift/Sources/Shepot/main.swift:2615-2650`
-- Modify: `swift/Sources/Shepot/main.swift:3255-3280`
-- Modify: `swift/Sources/Shepot/main.swift:13612-13620`
-- Modify: `swift/Sources/Shepot/main.swift:20893-20920`
-- Modify: `swift/Sources/Shepot/main.swift:21194-21295`
-- Modify: `swift/Sources/Shepot/main.swift:21870-22180`
-- Modify: `swift/Sources/Shepot/main.swift:22718-22950`
-- Test: `swift/Sources/Shepot/main.swift` existing settings self-test area discovered by `rg 'Settings\('`.
+- Modify: `Apps/macOS/Sources/main.swift:2615-2650`
+- Modify: `Apps/macOS/Sources/main.swift:3255-3280`
+- Modify: `Apps/macOS/Sources/main.swift:13612-13620`
+- Modify: `Apps/macOS/Sources/main.swift:20893-20920`
+- Modify: `Apps/macOS/Sources/main.swift:21194-21295`
+- Modify: `Apps/macOS/Sources/main.swift:21870-22180`
+- Modify: `Apps/macOS/Sources/main.swift:22718-22950`
+- Test: `Apps/macOS/Sources/main.swift` existing settings self-test area discovered by `rg 'Settings\('`.
 
 **Interfaces:**
 - Consumes: `Settings`, `ControlPanelSettingsDraft`, the existing `NSSwitch` target/action pattern, and the existing save notification flow.
@@ -156,7 +156,7 @@ Build the layout first. If the content exceeds the existing 680x660 window, incr
 Run:
 
 ```bash
-swift run -c debug --package-path swift Shepot --self-test all
+scripts/self-test.sh all
 ```
 
 Expected: every suite prints `PASS`, including default-disabled and persistence assertions.
@@ -166,7 +166,7 @@ Expected: every suite prints `PASS`, including default-disabled and persistence 
 ### Task 3: Repository Verification And Local Installation
 
 **Files:**
-- Verify: `swift/Sources/Shepot/main.swift`
+- Verify: `Apps/macOS/Sources/main.swift`
 - Verify: `scripts/check.sh`
 - Install through: `scripts/install-local.sh`
 
@@ -203,4 +203,4 @@ the runtime state reaches ready
 
 - [ ] **Step 4: Inspect the final diff and commit**
 
-Review `git diff --stat`, `git diff -- swift/Sources/Shepot/main.swift`, and `git status --short`. Commit only the implementation and plan with an explicit message such as `Add optional final period removal`.
+Review `git diff --stat`, `git diff -- Apps/macOS/Sources/main.swift`, and `git status --short`. Commit only the implementation and plan with an explicit message such as `Add optional final period removal`.

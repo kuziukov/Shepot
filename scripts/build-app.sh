@@ -44,31 +44,29 @@ if running_under_rosetta; then
 fi
 [[ "$(/usr/bin/uname -m)" == "arm64" ]] || fail "An Apple Silicon Mac (M1 or newer) is required."
 validate_output_app_path "$OUTPUT_APP"
-command -v swift >/dev/null 2>&1 || fail "Swift is missing. Run: xcode-select --install"
+command -v xcodebuild >/dev/null 2>&1 || fail "xcodebuild is missing. Install Xcode."
 command -v codesign >/dev/null 2>&1 || fail "codesign is missing. Run: xcode-select --install"
-
-say "Building the release app..."
-swift build -c release --package-path "$ROOT_DIR/swift"
-BIN_DIR="$(swift build -c release --package-path "$ROOT_DIR/swift" --show-bin-path)"
-BIN="$BIN_DIR/Shepot"
-[[ -x "$BIN" ]] || fail "The Swift build did not produce $BIN"
 
 STAGE_DIR="$(mktemp -d "${TMPDIR:-/tmp}/shepot-build.XXXXXX")"
 trap 'rm -rf "$STAGE_DIR"' EXIT
 STAGE_APP="$STAGE_DIR/Shepot.app"
 
-mkdir -p "$STAGE_APP/Contents/MacOS" "$STAGE_APP/Contents/Resources"
-cp "$BIN" "$STAGE_APP/Contents/MacOS/Shepot"
-cp "$ROOT_DIR/swift/Info.plist" "$STAGE_APP/Contents/Info.plist"
-cp "$ROOT_DIR/swift/Resources/shepot-menubar.png" "$STAGE_APP/Contents/Resources/"
-cp "$ROOT_DIR/swift/Resources/shepot-menubar@2x.png" "$STAGE_APP/Contents/Resources/"
-cp "$ROOT_DIR/swift/Resources/local-asr.py" "$STAGE_APP/Contents/Resources/"
-cp "$ROOT_DIR/swift/Resources/speech-runtime.json" "$STAGE_APP/Contents/Resources/"
-cp "$ROOT_DIR/swift/Resources/recording-done.wav" "$STAGE_APP/Contents/Resources/"
-cp "$ROOT_DIR/third-party/Aurora/LICENSE" "$STAGE_APP/Contents/Resources/Aurora-LICENSE"
-cp "$ROOT_DIR/third-party/Aurora/README.md" "$STAGE_APP/Contents/Resources/Aurora-NOTICE.md"
-cp "$ROOT_DIR/third-party/AppleIntelligenceGlowEffect/LICENSE" "$STAGE_APP/Contents/Resources/AppleIntelligenceGlowEffect-LICENSE"
-cp "$ROOT_DIR/third-party/AppleIntelligenceGlowEffect/README.md" "$STAGE_APP/Contents/Resources/AppleIntelligenceGlowEffect-NOTICE.md"
+# Xcode builds the bundle and copies its resources; signing happens below so
+# local installs keep their existing identity.
+say "Building the release app..."
+BUILD_LOG="$ROOT_DIR/build/xcodebuild-release.log"
+mkdir -p "$ROOT_DIR/build"
+if ! xcodebuild build \
+    -project "$ROOT_DIR/Shepot.xcodeproj" -scheme Shepot -configuration Release \
+    -destination 'platform=macOS,arch=arm64' -derivedDataPath "$ROOT_DIR/build/DerivedData" \
+    CODE_SIGNING_ALLOWED=NO >"$BUILD_LOG" 2>&1; then
+    grep -E 'error:' "$BUILD_LOG" >&2 || tail -n 40 "$BUILD_LOG" >&2
+    fail "Xcode build failed; full log: $BUILD_LOG"
+fi
+BUILT_APP="$ROOT_DIR/build/DerivedData/Build/Products/Release/Shepot.app"
+[[ -x "$BUILT_APP/Contents/MacOS/Shepot" ]] || fail "The Xcode build did not produce $BUILT_APP"
+ditto "$BUILT_APP" "$STAGE_APP"
+
 case "${SHEPOT_RUNTIME_MODE:-embedded}" in
     embedded)
         bash "$ROOT_DIR/scripts/prepare-runtime-asset.sh"
@@ -77,11 +75,8 @@ case "${SHEPOT_RUNTIME_MODE:-embedded}" in
     download) ;; # Compatibility archive for the <=64 MB updater in v0.2.47.
     *) fail "Invalid SHEPOT_RUNTIME_MODE" ;;
 esac
-cp "$ROOT_DIR/icon/Shepot.icns" "$STAGE_APP/Contents/Resources/Shepot.icns"
-chmod 755 "$STAGE_APP/Contents/MacOS/Shepot"
-
 SIGN_ARGS=(--force --deep --sign "$SIGN_IDENTITY" --options runtime
-           --entitlements "$ROOT_DIR/entitlements.plist")
+           --entitlements "$ROOT_DIR/Apps/macOS/Shepot.entitlements")
 if [[ "$SIGN_IDENTITY" == "-" ]]; then
     SIGN_ARGS+=(--timestamp=none)
 else
@@ -90,7 +85,7 @@ fi
 
 say "Signing the app..."
 if [[ "${SHEPOT_RELEASE_BUILD:-0}" == "1" ]]; then
-    bash "$ROOT_DIR/scripts/release-signing.sh" sign "$STAGE_APP" "$ROOT_DIR/entitlements.plist"
+    bash "$ROOT_DIR/scripts/release-signing.sh" sign "$STAGE_APP" "$ROOT_DIR/Apps/macOS/Shepot.entitlements"
     codesign --verify --strict "-R=certificate leaf = H\"$(cat "$ROOT_DIR/release-signing.sha1")\"" "$STAGE_APP"
 else
     if [[ "$SIGN_IDENTITY" == "-" ]]; then
