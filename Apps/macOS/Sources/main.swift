@@ -2454,6 +2454,12 @@ enum ShepotAgentService {
     }
 
     static func installAndStart() throws {
+        guard FileManager.default.isExecutableFile(atPath: agentExecutablePath()) else {
+            throw NSError(domain: "ShepotAgentService",
+                          code: Int(ENOENT),
+                          userInfo: [NSLocalizedDescriptionKey:
+                            "\(INSTALLED_APP_BUNDLE_PATH) is not installed. Run scripts/install-local.sh."])
+        }
         try writeLaunchAgentPlist()
         _ = runLaunchctl(["bootstrap", launchDomain, launchAgentURL.path])
         _ = runLaunchctl(["enable", launchService])
@@ -24855,6 +24861,8 @@ private func hotkeyIsModifierPrefix(_ prefix: HotkeyChoice,
 }
 
 private enum ControlPanelUpdateState: Equatable, Sendable {
+    /// Opening the panel never contacts the network; checks are manual.
+    case notChecked
     case checking
     case upToDate(String)
     case available(GitHubRelease)
@@ -24879,7 +24887,7 @@ private final class ShepotControlPanelApp: NSObject, NSApplicationDelegate, NSWi
     private var refreshTimer: Timer?
     private var serviceOperation: ControlPanelServiceOperation?
     private var updateTask: Task<Void, Never>?
-    private var updateState: ControlPanelUpdateState = .checking
+    private var updateState: ControlPanelUpdateState = .notChecked
     private var lastRenderFingerprint = ""
     private let settings: Settings
     private weak var paletteActionsContainer: NSStackView?
@@ -24917,7 +24925,6 @@ private final class ShepotControlPanelApp: NSObject, NSApplicationDelegate, NSWi
         NSApp.setActivationPolicy(.regular)
         showWindow()
         startRefreshTimer()
-        checkForUpdates()
         if (try? PackagedSpeechRuntime.manifest()) != nil, PackagedSpeechRuntime.python() == nil {
             preparePackagedRuntime()
         }
@@ -25115,6 +25122,8 @@ private final class ShepotControlPanelApp: NSObject, NSApplicationDelegate, NSWi
 
     private func updateStateFingerprint() -> String {
         switch updateState {
+        case .notChecked:
+            return "not-checked"
         case .checking:
             return "checking"
         case .upToDate(let version):
@@ -25763,6 +25772,13 @@ private final class ShepotControlPanelApp: NSObject, NSApplicationDelegate, NSWi
                                                    buttonEnabled: Bool,
                                                    buttonToolTip: String?) {
         switch updateState {
+        case .notChecked:
+            return ("info.circle", .secondaryLabelColor,
+                    t("Версия v\(currentBundleVersion())", "Version v\(currentBundleVersion())"),
+                    t("Обновления проверяются только по кнопке",
+                      "Updates are checked only on request"),
+                    t("Проверить", "Check"), #selector(updateButtonClicked(_:)), true,
+                    t("Проверить GitHub Releases", "Check GitHub Releases"))
         case .checking:
             return ("arrow.triangle.2.circlepath", .systemBlue,
                     t("Проверяю обновления", "Checking for updates"),
@@ -27829,7 +27845,7 @@ private final class ShepotControlPanelApp: NSObject, NSApplicationDelegate, NSWi
             beginInAppUpdate(for: release)
         case .checking, .preparing:
             return
-        case .upToDate, .failed:
+        case .notChecked, .upToDate, .failed:
             checkForUpdates()
         }
     }
