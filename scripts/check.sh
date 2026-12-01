@@ -48,7 +48,7 @@ grep -q 'sysctl.proc_translated' install.sh
 grep -q 'is_apple_silicon' install.sh
 grep -q 'Restarting the build natively for Apple Silicon' scripts/build-app.sh
 grep -q 'validate_output_app_path "$OUTPUT_APP"' scripts/build-app.sh
-grep -q 'MODEL_ASSET_NAME="SuperDictate-Model-v3.zip"' install.sh
+grep -q 'MODEL_ASSET_NAME="Shepot-Model-v3.zip"' install.sh
 grep -q 'download_with_progress' install.sh
 grep -q 'ensure_speech_model "$WORK_DIR"' install.sh
 grep -q 'EXPECTED_CONTENT_SHA256=' scripts/package-model.sh

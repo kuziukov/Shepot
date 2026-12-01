@@ -72,7 +72,7 @@ cp "$ROOT_DIR/third-party/AppleIntelligenceGlowEffect/README.md" "$STAGE_APP/Con
 case "${SHEPOT_RUNTIME_MODE:-embedded}" in
     embedded)
         bash "$ROOT_DIR/scripts/prepare-runtime-asset.sh"
-        cp "$ROOT_DIR/dist/speech-runtime/SuperDictate-SpeechRuntime.tar.gz" "$STAGE_APP/Contents/Resources/"
+        cp "$ROOT_DIR/dist/speech-runtime/Shepot-SpeechRuntime.tar.gz" "$STAGE_APP/Contents/Resources/"
         ;;
     download) ;; # Compatibility archive for the <=64 MB updater in v0.2.47.
     *) fail "Invalid SHEPOT_RUNTIME_MODE" ;;

@@ -4,7 +4,7 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 MODEL_SOURCE_DIR="${SHEPOT_MODEL_SOURCE_DIR:-$HOME/Library/Application Support/FluidAudio/Models/parakeet-tdt-0.6b-v3}"
-OUTPUT_ARCHIVE="${1:-$ROOT_DIR/dist/SuperDictate-Model-v3.zip}"
+OUTPUT_ARCHIVE="${1:-$ROOT_DIR/dist/Shepot-Model-v3.zip}"
 EXPECTED_CONTENT_SHA256="66e79161c28717a7869b552453eab474975e801ba5dee28a964d79f952690dff"
 
 say() {

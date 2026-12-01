@@ -8,7 +8,7 @@
 2. Вставьте эту команду и нажмите Enter:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/kuziukov/shepot/v0.2.49/install.sh | /usr/bin/arch -arm64 /bin/bash
+curl -fsSL https://raw.githubusercontent.com/kuziukov/shepot/v0.1.0/install.sh | /usr/bin/arch -arm64 /bin/bash
 ```
 
 3. В открывшемся Shepot нажмите `Разрешить` для **Микрофона**,
@@ -146,7 +146,7 @@ macOS не разрешает приложению выдать их самом�
 Установщик:
 
 1. Загружает `Shepot.zip` и закреплённую модель
-   `SuperDictate-Model-v3.zip` из
+   `Shepot-Model-v3.zip` из
    [GitHub Releases](https://github.com/kuziukov/shepot/releases).
 2. Показывает прогресс обеих загрузок прямо в Terminal. Если проверенная модель
    уже установлена, повторно её не скачивает.
@@ -186,7 +186,7 @@ Xcode и Command Line Tools для обычной установки не нуж
 Эта же команда остаётся запасным способом для любой версии:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/kuziukov/shepot/v0.2.49/install.sh | /usr/bin/arch -arm64 /bin/bash
+curl -fsSL https://raw.githubusercontent.com/kuziukov/shepot/v0.1.0/install.sh | /usr/bin/arch -arm64 /bin/bash
 ```
 
 Приложение само не устанавливает обновления в фоне: запуск обновления всегда
@@ -200,7 +200,7 @@ curl -fsSL https://raw.githubusercontent.com/kuziukov/shepot/v0.2.49/install.sh 
 результат в `/Applications`:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/kuziukov/shepot/v0.2.49/install.sh | SHEPOT_BUILD_FROM_SOURCE=1 /usr/bin/arch -arm64 /bin/bash
+curl -fsSL https://raw.githubusercontent.com/kuziukov/shepot/v0.1.0/install.sh | SHEPOT_BUILD_FROM_SOURCE=1 /usr/bin/arch -arm64 /bin/bash
 ```
 
 Понадобятся бесплатные Apple Command Line Tools. Если их нет, установщик
@@ -291,7 +291,7 @@ GitHub Actions повторяет самотесты, собирает bundle, �
 ## Удаление
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/kuziukov/shepot/v0.2.48/uninstall.sh | bash
+curl -fsSL https://raw.githubusercontent.com/kuziukov/shepot/v0.1.0/uninstall.sh | bash
 ```
 
 Приложение и фоновая служба удаляются. История, настройки и модель сохраняются,

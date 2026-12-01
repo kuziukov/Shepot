@@ -2256,7 +2256,7 @@ final class Logger: @unchecked Sendable {
 
 func log(_ msg: String) { Logger.shared.log(msg) }
 
-func superDictateApplicationSupportDirectory() throws -> URL {
+func shepotApplicationSupportDirectory() throws -> URL {
     let url = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         .appendingPathComponent(APP_SUPPORT_DIR_NAME, isDirectory: true)
     try FileManager.default.createDirectory(at: url,
@@ -2319,7 +2319,7 @@ struct AgentRuntimeState: Codable {
 
 enum AgentRuntimeStateStore {
     static var url: URL {
-        (try? superDictateApplicationSupportDirectory()
+        (try? shepotApplicationSupportDirectory()
             .appendingPathComponent(AGENT_STATUS_FILE_NAME)) ??
         FileManager.default.temporaryDirectory.appendingPathComponent(AGENT_STATUS_FILE_NAME)
     }
@@ -2345,7 +2345,7 @@ enum AgentRuntimeStateStore {
 
 enum ShepotControlPanelRegistry {
     static var url: URL {
-        (try? superDictateApplicationSupportDirectory()
+        (try? shepotApplicationSupportDirectory()
             .appendingPathComponent(CONTROL_PANEL_PID_FILE_NAME)) ??
         FileManager.default.temporaryDirectory.appendingPathComponent(CONTROL_PANEL_PID_FILE_NAME)
     }
@@ -4919,7 +4919,7 @@ private enum PendingDictationRecovery {
     private static let magic = Data("SDAR".utf8)
 
     static func directoryURL() throws -> URL {
-        let url = try superDictateApplicationSupportDirectory()
+        let url = try shepotApplicationSupportDirectory()
             .appendingPathComponent(directoryName, isDirectory: true)
         try FileManager.default.createDirectory(at: url,
                                                 withIntermediateDirectories: true,
@@ -9757,7 +9757,7 @@ func updateHelperScript(pid: pid_t,
     """#
 }
 
-func superDictateDirectUpdateHelperScript(pid: pid_t,
+func shepotDirectUpdateHelperScript(pid: pid_t,
                                            targetVersion: String,
                                            statePath: String,
                                            stagedAppPath: String,
@@ -23117,7 +23117,7 @@ private enum ShepotSelfTest {
             }
         }
 
-        let directScript = superDictateDirectUpdateHelperScript(
+        let directScript = shepotDirectUpdateHelperScript(
             pid: 123,
             targetVersion: "9.8.7",
             statePath: "/tmp/shepot-update.state",
@@ -23335,7 +23335,7 @@ private enum ShepotSelfTest {
         try Data("starting\tStarting update…\n".utf8).write(to: statePath)
         defer { try? fileManager.removeItem(at: root) }
 
-        let script = superDictateDirectUpdateHelperScript(
+        let script = shepotDirectUpdateHelperScript(
             pid: Int32.max,
             targetVersion: targetVersion,
             statePath: statePath.path,
@@ -25973,7 +25973,7 @@ private final class ShepotControlPanelApp: NSObject, NSApplicationDelegate, NSWi
         let backupURL = appURL.deletingLastPathComponent()
             .appendingPathComponent(".Shepot-update-backup-\(UUID().uuidString).app",
                                     isDirectory: true)
-        let script = superDictateDirectUpdateHelperScript(
+        let script = shepotDirectUpdateHelperScript(
             pid: getpid(),
             targetVersion: prepared.version,
             statePath: statePath,
@@ -28538,7 +28538,7 @@ if let diagnosticResult = runAudioCaptureDiagnostic(arguments: launchArguments) 
 } else if launchArguments.contains(AGENT_ARGUMENT) {
     let instanceLock: AgentInstanceLock
     do {
-        let url = try superDictateApplicationSupportDirectory().appendingPathComponent("Agent.lock")
+        let url = try shepotApplicationSupportDirectory().appendingPathComponent("Agent.lock")
         guard let acquired = try AgentInstanceLock.acquire(at: url) else {
             log("agent startup skipped: another agent holds the instance lock")
             exit(EXIT_SUCCESS)

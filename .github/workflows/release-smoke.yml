@@ -20,9 +20,9 @@ jobs:
         run: |
           test -x /Applications/Shepot.app/Contents/MacOS/Shepot
           test "$(plutil -extract CFBundleIdentifier raw -o - /Applications/Shepot.app/Contents/Info.plist)" = "com.kuziukov.shepot"
-          test "$(plutil -extract CFBundleShortVersionString raw -o - /Applications/Shepot.app/Contents/Info.plist)" = "0.2.49"
+          test "$(plutil -extract CFBundleShortVersionString raw -o - /Applications/Shepot.app/Contents/Info.plist)" = "0.1.0"
           test -f /Applications/Shepot.app/Contents/Resources/local-asr.py
-          test -f /Applications/Shepot.app/Contents/Resources/SuperDictate-SpeechRuntime.tar.gz
+          test -f /Applications/Shepot.app/Contents/Resources/Shepot-SpeechRuntime.tar.gz
           file /Applications/Shepot.app/Contents/MacOS/Shepot | grep -q arm64
           codesign --verify --deep --strict /Applications/Shepot.app
           codesign -d --entitlements :- /Applications/Shepot.app > "$RUNNER_TEMP/entitlements.plist" 2>/dev/null

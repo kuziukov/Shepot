@@ -43,12 +43,12 @@ enum PackagedSpeechRuntime {
 
     static func ensure(progress: @escaping @Sendable (LocalSpeechMessage) -> Void) async throws -> URL {
         let specification = try manifest()
-        let bundled = manifestURL.deletingLastPathComponent().appendingPathComponent("SuperDictate-SpeechRuntime.tar.gz")
+        let bundled = manifestURL.deletingLastPathComponent().appendingPathComponent("Shepot-SpeechRuntime.tar.gz")
         let source: URL
         if FileManager.default.fileExists(atPath: bundled.path) {
             source = bundled
         } else if let remote = specification.url, remote.scheme == "https", remote.host == "github.com",
-                  remote.path.hasPrefix("/shlgd/SuperDictate/releases/download/") {
+                  remote.path.hasPrefix("/kuziukov/shepot/releases/download/") {
             source = remote
         } else { throw localSpeechError("The packaged speech runtime is missing. Reinstall Shepot.", category: .filesystem) }
         return try await ensure(archive: source, manifest: specification, progress: progress)
@@ -137,7 +137,7 @@ extension PackagedSpeechRuntime {
         let resources = LocalSpeechPaths.script.deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("dist/speech-runtime")
         let specification = try manifest(at: resources.appendingPathComponent("speech-runtime.json"))
-        let archive = resources.appendingPathComponent("SuperDictate-SpeechRuntime.tar.gz")
+        let archive = resources.appendingPathComponent("Shepot-SpeechRuntime.tar.gz")
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("packaged-runtime-test-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: root) }
         let oldWeights = root.appendingPathComponent("models/existing/weights.bin")

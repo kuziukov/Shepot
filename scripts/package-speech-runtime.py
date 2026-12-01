@@ -38,7 +38,7 @@ def main():
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
     if args.normalize_existing:
-        output = args.output / "SuperDictate-SpeechRuntime.tar.gz"
+        output = args.output / "Shepot-SpeechRuntime.tar.gz"
         pending = output.with_suffix(".pending")
         with tarfile.open(output) as source, tarfile.open(pending, "w:gz") as target:
             for item in source:
@@ -47,7 +47,7 @@ def main():
         path = args.output / "speech-runtime.json"
         manifest = json.loads(path.read_text())
         manifest.update(sha256=digest(output), bytes=output.stat().st_size,
-                        url="https://github.com/shlgd/SuperDictate/releases/download/v0.2.48/SuperDictate-SpeechRuntime.tar.gz")
+                        url="https://github.com/kuziukov/shepot/releases/download/v0.2.48/Shepot-SpeechRuntime.tar.gz")
         path.write_text(json.dumps(manifest, indent=2) + "\n")
         print(json.dumps(manifest), flush=True)
         return
@@ -102,14 +102,14 @@ def main():
         for item in runtime.rglob("*"):
             if item.is_symlink() and not item.resolve().is_relative_to(runtime.resolve()):
                 raise RuntimeError(f"External runtime symlink: {item.relative_to(runtime)}")
-        output = args.output / "SuperDictate-SpeechRuntime.tar.gz"
+        output = args.output / "Shepot-SpeechRuntime.tar.gz"
         pending = output.with_suffix(".pending")
         with tarfile.open(pending, "w:gz") as target:
             target.add(runtime, arcname="runtime", filter=public_metadata)
         pending.replace(output)
         manifest = dict(schema=1, sha256=digest(output), bytes=output.stat().st_size,
                         unpackedBytes=sum(p.stat().st_size for p in runtime.rglob("*") if p.is_file()),
-                        url="https://github.com/shlgd/SuperDictate/releases/download/v0.2.48/SuperDictate-SpeechRuntime.tar.gz",
+                        url="https://github.com/kuziukov/shepot/releases/download/v0.2.48/Shepot-SpeechRuntime.tar.gz",
                         minimumMacOS="14.0", architecture="arm64")
         (args.output / "speech-runtime.json").write_text(json.dumps(manifest, indent=2) + "\n")
         print(json.dumps(manifest), flush=True)
