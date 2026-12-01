@@ -73,11 +73,11 @@ enum ShepotSelfTest {
             return runSuite("notch-hud", testNotchHUDGeometry)
         case "visual-style":
             return runSuite("visual-style") {
-                try MainActor.assumeIsolated { try ShepotControlPanelApp.testRecordingVisualStyle() }
+                try MainActor.assumeIsolated { try SettingsWindowController.testRecordingVisualStyle() }
             }
         case "notch-palette":
             return runSuite("notch-palette") {
-                try MainActor.assumeIsolated { try ShepotControlPanelApp.testNotchPalette() }
+                try MainActor.assumeIsolated { try SettingsWindowController.testNotchPalette() }
             }
         case "notch-sound-live":
             return MainActor.assumeIsolated {
@@ -138,7 +138,7 @@ enum ShepotSelfTest {
             return runSuite("local-model-protocol", testLocalModelProtocol)
         case "local-model-ui":
             return runSuite("local-model-ui") {
-                try MainActor.assumeIsolated { try ShepotControlPanelApp.testLocalModelDownloadHitTarget() }
+                try MainActor.assumeIsolated { try SettingsWindowController.testLocalModelDownloadHitTarget() }
             }
         case "local-model-lifecycle":
             return runSuite("local-model-lifecycle") {
@@ -152,7 +152,7 @@ enum ShepotSelfTest {
             return runSuite("download-diagnostics", DownloadDiagnostics.testPrivacy)
         case "permissions-ui":
             return runSuite("permissions-ui") {
-                try MainActor.assumeIsolated { try ShepotControlPanelApp.testPermissionRecoveryUI() }
+                try MainActor.assumeIsolated { try SettingsWindowController.testPermissionRecoveryUI() }
             }
         case "managed-runtime":
             return runSuite("managed-runtime") {
@@ -432,8 +432,8 @@ enum ShepotSelfTest {
     private static func testAll() throws {
         try DownloadDiagnostics.testPrivacy()
         try MainActor.assumeIsolated { try LocalModelDownloads.testLifecycle() }
-        try MainActor.assumeIsolated { try ShepotControlPanelApp.testLocalModelDownloadHitTarget() }
-        try MainActor.assumeIsolated { try ShepotControlPanelApp.testPermissionRecoveryUI() }
+        try MainActor.assumeIsolated { try SettingsWindowController.testLocalModelDownloadHitTarget() }
+        try MainActor.assumeIsolated { try SettingsWindowController.testPermissionRecoveryUI() }
         try MainActor.assumeIsolated { try ShepotApp.testStatusMenu() }
         try testAgentInstanceLock()
         try testLocalSpeechStorage()
@@ -3308,27 +3308,6 @@ enum ShepotSelfTest {
             equals: false,
             "CoreML preparation should never be mislabeled as a stalled download"
         )
-
-        let legacyState = try JSONDecoder().decode(
-            AgentRuntimeState.self,
-            from: Data("""
-            {
-              "status": "starting",
-              "detail": "Checking speech model files…",
-              "updatedAt": 10,
-              "pid": 42,
-              "isReady": false,
-              "isRecording": false,
-              "isTranscribing": false,
-              "speechModelReady": false,
-              "missingPermissions": [],
-              "hotkeyName": "Right Command",
-              "triggerMode": "toggle"
-            }
-            """.utf8)
-        )
-        try expect(legacyState.modelDownloadPhase, equals: nil,
-                   "runtime state from older app versions should decode without telemetry fields")
     }
 
     private static func testModelIntegrity() throws {

@@ -1,8 +1,8 @@
 // Shepot — push-to-talk dictation for macOS Apple Silicon.
 //
-// Entry point only. The same executable runs as the background agent
-// (`--agent`, see App/ShepotApp.swift), the control panel (no arguments,
-// ControlPanel/), or a command-line self-test (`--self-test`, Tests/).
+// Entry point only. The executable runs the app — the dictation service
+// (App/ShepotApp.swift) with its settings window (ControlPanel/) — or a
+// command-line self-test (`--self-test`, Tests/) or diagnostic.
 //
 // Sources are grouped by area: App (lifecycle, agent service), Audio,
 // Input (hotkeys, text insertion), Speech (models, transcription),
@@ -147,17 +147,26 @@ if let diagnosticResult = runAudioCaptureDiagnostic(arguments: launchArguments) 
         fputs("HUD export failed: \(error.localizedDescription)\n", stderr)
         exit(EXIT_FAILURE)
     }
-} else if launchArguments.contains(AGENT_ARGUMENT) {
+} else {
+    // Login (launchd passes --agent), Finder, Sparkle's relaunch and Xcode all
+    // run the same app: the dictation service with its settings window.
+    let managedByLaunchd = ProcessInfo.processInfo.environment["XPC_SERVICE_NAME"] == AGENT_LABEL
+    guard ShepotInstance.prepareLaunch(managedByLaunchd: managedByLaunchd) else {
+        exit(EXIT_SUCCESS)
+    }
     let instanceLock: AgentInstanceLock
     do {
         let url = try shepotApplicationSupportDirectory().appendingPathComponent("Agent.lock")
-        guard let acquired = try AgentInstanceLock.acquire(at: url) else {
-            log("agent startup skipped: another agent holds the instance lock")
+        if let acquired = try AgentInstanceLock.acquire(at: url) {
+            instanceLock = acquired
+        } else if !managedByLaunchd, let handedOver = ShepotInstance.handOffToRunningInstance(lockURL: url) {
+            instanceLock = handedOver
+        } else {
+            log("startup skipped: another instance holds the instance lock")
             exit(EXIT_SUCCESS)
         }
-        instanceLock = acquired
     } catch {
-        log("agent startup refused: cannot acquire instance lock: \(error.localizedDescription)")
+        log("startup refused: cannot acquire instance lock: \(error.localizedDescription)")
         exit(EXIT_FAILURE)
     }
     app.setActivationPolicy(.accessory)
@@ -171,8 +180,4 @@ if let diagnosticResult = runAudioCaptureDiagnostic(arguments: launchArguments) 
     withExtendedLifetime(instanceLock) {
         app.run()
     }
-} else {
-    let delegate = ShepotControlPanelApp()
-    app.delegate = delegate
-    app.run()
 }

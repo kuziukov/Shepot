@@ -18,18 +18,18 @@
   `com.kuziukov.shepot.agent`.
 - The LaunchAgent always points at the installed bundle, never at a build in
   DerivedData.
+- Shepot is one process: the dictation service and its settings window. The
+  LaunchAgent only starts it at login. Every launch (login, Finder, Sparkle's
+  relaunch) converges on one instance that holds the instance lock; another
+  launch shows the running instance's window and exits.
 - Agents never launch any `.app` bundle, including Xcode builds. Exercise
   diagnostics through `scripts/self-test.sh` instead. A developer may Run the
-  `Shepot` scheme in Xcode: it opens only the debug build's settings window,
-  which replaces an open installed window and controls the installed agent.
-  Debugging the agent itself is opt-in through the `Shepot Agent` scheme: it
-  stops the installed agent and runs the debug build as the agent; Restart in
-  the settings window or opening `/Applications/Shepot.app` restores the
-  installed agent.
-- The agent opens the settings window itself only when started outside
-  launchd (`XPC_SERVICE_NAME` is not the agent label) or once per launch when
-  macOS permissions are missing; at login with permissions granted it stays
-  quiet.
+  `Shepot` scheme in Xcode: the debug build unloads the login agent (or quits
+  another running instance) and runs as Shepot until it quits; opening
+  `/Applications/Shepot.app` restores the installed one.
+- Shepot opens its settings window itself only when started outside launchd
+  (`XPC_SERVICE_NAME` is not the agent label) or once per launch when macOS
+  permissions are missing; at login with permissions granted it stays quiet.
 - Never change the signing identity during an installation. Preserve the
   installed designated requirement: the existing Apple Development or
   Developer ID identity of team `3DX8D7L7Y6`.
@@ -51,9 +51,7 @@
 - Updates are delivered only by Sparkle from `appcast.xml` on `main`
   (`SUFeedURL`). Automatic checks are opt-in (`SUEnableAutomaticChecks` is
   `NO`); the app makes no update request unless the user asks or opts in.
-- Sparkle runs in the agent. The control panel asks it to check through the
-  `com.kuziukov.shepot.check-for-updates` distributed notification, and
-  restarts an agent still running a previous build.
+- Sparkle runs in the app process; the settings window calls it directly.
 - The EdDSA private key lives only in the publisher's login Keychain
   (`generate_keys --account shepot`). Never regenerate or replace it, and
   never change `SUPublicEDKey`: existing installs would reject every update.
