@@ -33,9 +33,8 @@ let RETURN_KEYCODE: CGKeyCode = 36
 let ENTER_AFTER_INSERT_DELAY_NANOSECONDS: UInt64 = 120_000_000
 let MIN_CLIP_SECONDS: Double = 0.25
 let GITHUB_REPOSITORY_PAGE = URL(string: "https://github.com/kuziukov/shepot")!
-let INSTALLED_APP_BUNDLE_PATH = "/Applications/Shepot.app"
-let AGENT_ARGUMENT = "--agent"
-let AGENT_LABEL = "com.kuziukov.shepot.agent"
+/// scripts/install-local.sh relaunches Shepot with this so no window opens.
+let BACKGROUND_LAUNCH_ARGUMENT = "--background"
 let APP_SUPPORT_DIR_NAME = "Shepot"
 let MAX_CORRECTION_SYNC_PATH_BYTES = 4096
 let MAX_INPUT_DEVICE_PREFERENCE_BYTES = 512

@@ -76,6 +76,20 @@ private struct GeneralPane: View {
         Form {
             Section(model.t("Служба диктовки", "Dictation Service")) {
                 ServiceStatusRow(model: model)
+                Toggle(isOn: $model.launchAtLogin) {
+                    SettingLabel(title: model.t("Открывать при входе", "Open at Login"),
+                                 detail: model.launchAtLoginDetail)
+                }
+                .disabled(!LoginItem.canChange)
+                if model.loginItemStatus == .requiresApproval {
+                    LabeledContent {
+                        Button(model.t("Открыть «Объекты входа»", "Open Login Items")) {
+                            model.openLoginItemsSettings()
+                        }
+                    } label: {
+                        EmptyView()
+                    }
+                }
             }
 
             Section {

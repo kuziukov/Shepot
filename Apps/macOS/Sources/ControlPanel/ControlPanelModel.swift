@@ -1,5 +1,6 @@
 import AppKit
 import Observation
+import ServiceManagement
 import SwiftUI
 
 // MARK: - Control panel model
@@ -21,6 +22,7 @@ protocol DictationServiceControl: AnyObject {
     func setAutomaticUpdateChecks(_ enabled: Bool)
     func restartDictation()
     func quit()
+    func setLaunchAtLogin(_ enabled: Bool) throws
     /// Starts a fresh process; TCC answers are cached per process.
     func relaunch() throws
 }
@@ -97,6 +99,7 @@ final class ControlPanelModel {
     private(set) var downloadsRevision = 0
     private(set) var agentState: AgentRuntimeState?
     private(set) var agentRunning = false
+    private(set) var loginItemStatus: SMAppService.Status = .notRegistered
     private(set) var granted: [Permission: Bool] = [:]
     private(set) var inputDevices: [AudioInputDevice] = []
     private(set) var hasAIKey = false
@@ -135,6 +138,8 @@ final class ControlPanelModel {
         if state != agentState { agentState = state }
         let running = service != nil
         if running != agentRunning { agentRunning = running }
+        let loginItem = LoginItem.status
+        if loginItem != loginItemStatus { loginItemStatus = loginItem }
         let permissions = Dictionary(uniqueKeysWithValues: Permission.allCases.map { ($0, Permissions.isGranted($0)) })
         if permissions != granted {
             granted = permissions
@@ -212,6 +217,38 @@ final class ControlPanelModel {
     func stopService() {
         flushSettingsChange()
         service?.quit()
+    }
+
+    // MARK: Launch at login
+
+    var launchAtLogin: Bool {
+        get { loginItemStatus == .enabled || loginItemStatus == .requiresApproval }
+        set {
+            do {
+                try service?.setLaunchAtLogin(newValue)
+            } catch {
+                alert = PanelAlert(title: t("Не удалось изменить автозапуск", "Could Not Change Launch at Login"),
+                                   message: error.localizedDescription)
+            }
+            refresh()
+        }
+    }
+
+    var launchAtLoginDetail: String {
+        if !LoginItem.canChange {
+            return t("Недоступно в отладочной сборке: она не должна попасть в «Объекты входа».",
+                     "Unavailable in debug builds, which must not end up in Login Items.")
+        }
+        if loginItemStatus == .requiresApproval {
+            return t("Разрешите Shepot в Системных настройках → Основные → Объекты входа.",
+                     "Allow Shepot in System Settings → General → Login Items.")
+        }
+        return t("Shepot запускается в строке меню без окна. То же можно изменить в Системных настройках → Основные → Объекты входа.",
+                 "Shepot starts in the menu bar without its window. You can also change this in System Settings → General → Login Items.")
+    }
+
+    func openLoginItemsSettings() {
+        LoginItem.openSystemSettings()
     }
 
     // MARK: Permissions

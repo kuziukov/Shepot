@@ -150,8 +150,8 @@ final class ShepotApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var statisticsOverlayGlobalDismissMonitor: Any?
     private var statisticsOverlayLocalDismissMonitor: Any?
     private var didOpenWindowForMissingPermissions = false
-    /// launchd names its jobs' environment after the job label.
-    private let isManagedByLaunchd = ProcessInfo.processInfo.environment["XPC_SERVICE_NAME"] == AGENT_LABEL
+    /// At login, or from scripts/install-local.sh, Shepot starts without its window.
+    private var launchedQuietly = false
     /// Created on first use; the service runs without it at login.
     private var settingsWindow: SettingsWindowController?
 
@@ -311,6 +311,9 @@ final class ShepotApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        launchedQuietly = Self.launchedAsLoginItem()
+            || CommandLine.arguments.contains(BACKGROUND_LAUNCH_ARGUMENT)
+            || LegacyLaunchAgent.launchedThisProcess
         if settings.normalizeSpeechModelProfileForCurrentBuild() {
             log("ASR: reset unsupported saved speech model selection to \(settings.speechModelProfile.shortName)")
         }
@@ -349,15 +352,20 @@ final class ShepotApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         hotkey.setHistoryHotkey(settings.configuredHistoryHotkey)
         hotkey.setTriggerMode(settings.triggerMode)
         startStartup(reason: "launch")
-        // launchd starts the agent quietly at login. Started any other way
-        // (Xcode, a manual launch) it opens its window, as any app does.
-        if !isManagedByLaunchd {
-            // Opening Shepot by hand turns it back on, including at login.
-            if Bundle.main.bundlePath == INSTALLED_APP_BUNDLE_PATH {
-                settings.agentEnabled = true
-                ShepotAgentService.registerForLogin()
+        // The first launch adds Shepot to Login Items; macOS tells the user,
+        // who can turn it off there or in General.
+        if LoginItem.canChange, LoginItem.bundleIsInstalled, !settings.launchAtLoginConfigured {
+            settings.launchAtLoginConfigured = true
+            do {
+                try LoginItem.setEnabled(true)
+            } catch {
+                log("launch at login registration failed: \(error.localizedDescription)")
             }
-            openWindowAutomatically(reason: "launched outside launchd")
+        }
+        // At login Shepot starts quietly in the menu bar. Started any other
+        // way (Finder, Xcode) it opens its window, as any app does.
+        if !launchedQuietly {
+            openWindowAutomatically(reason: "opened by hand")
         }
     }
 
@@ -4392,8 +4400,8 @@ final class ShepotApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         alert.alertStyle = .warning
         alert.messageText = localizedText("Выйти из Shepot?", "Quit Shepot?", language: language)
         alert.informativeText = localizedText(
-            "Диктовка по \(shortcut) перестанет работать, пока вы снова не откроете Shepot.",
-            "Dictation with \(shortcut) stops until you open Shepot again.",
+            "Диктовка по \(shortcut) перестанет работать до следующего запуска Shepot.",
+            "Dictation with \(shortcut) stops until Shepot starts again.",
             language: language)
         alert.addButton(withTitle: localizedText("Продолжить работу", "Keep Running", language: language))
         alert.addButton(withTitle: localizedText("Выйти", "Quit", language: language))
@@ -5176,17 +5184,20 @@ extension ShepotApp: NSMenuDelegate {
 
     @objc private func quitFromStatusMenu(_ sender: NSMenuItem) {
         guard confirmStopDictation() else { return }
-        quitAndStayOff(reason: "the menu bar")
+        quitShepot(reason: "the menu bar")
     }
 
-    /// A plain exit would be relaunched by launchd (KeepAlive), so quitting
-    /// turns the service off until the user opens Shepot again.
-    private func quitAndStayOff(reason: String) {
-        settings.agentEnabled = false
-        _ = settings.refreshFromDisk()
-        log("service stopped from \(reason)")
-        ShepotAgentService.unloadFromAgent()
+    private func quitShepot(reason: String) {
+        log("quit from \(reason)")
+        LegacyLaunchAgent.stopKeepAlive()
         NSApp.terminate(nil)
+    }
+
+    /// The login item launch carries this in the open-application event.
+    private static func launchedAsLoginItem() -> Bool {
+        guard let event = NSAppleEventManager.shared().currentAppleEvent,
+              event.eventID == kAEOpenApplication else { return false }
+        return event.paramDescriptor(forKeyword: keyAEPropData)?.enumCodeValue == keyAELaunchedAsLogInItem
     }
 }
 
@@ -5223,15 +5234,15 @@ extension ShepotApp: DictationServiceControl {
 
     /// The settings window confirms first.
     func quit() {
-        quitAndStayOff(reason: "settings")
+        quitShepot(reason: "settings")
+    }
+
+    func setLaunchAtLogin(_ enabled: Bool) throws {
+        try LoginItem.setEnabled(enabled)
     }
 
     func relaunch() throws {
         log("relaunching after a permission reset")
-        if isManagedByLaunchd {
-            try ShepotAgentService.restartJobFromAgent()
-            return
-        }
         let relaunch = Process()
         relaunch.executableURL = URL(fileURLWithPath: "/bin/sh")
         relaunch.arguments = ["-c", """
@@ -5244,6 +5255,7 @@ extension ShepotApp: DictationServiceControl {
             exec /usr/bin/open "$2"
             """, "relaunch", String(getpid()), Bundle.main.bundlePath]
         try relaunch.run()
+        LegacyLaunchAgent.stopKeepAlive()
         NSApp.terminate(nil)
     }
 }

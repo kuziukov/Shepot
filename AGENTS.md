@@ -14,22 +14,24 @@
 
 - The only installed bundle is `/Applications/Shepot.app`.
 - Always use bundle identifier `com.kuziukov.shepot`.
-- Local installation must atomically replace that bundle and restart only
-  `com.kuziukov.shepot.agent`.
-- The LaunchAgent always points at the installed bundle, never at a build in
-  DerivedData.
-- Shepot is one process: the dictation service and its settings window. The
-  LaunchAgent only starts it at login. Every launch (login, Finder, Sparkle's
-  relaunch) converges on one instance that holds the instance lock; another
-  launch shows the running instance's window and exits.
+- Local installation must atomically replace that bundle and relaunch Shepot
+  only if it was running, with `--background` so no window opens.
+- Shepot is one process: the dictation service and its settings window.
+  Every launch (login, Finder, Sparkle's relaunch) converges on one instance
+  that holds the instance lock; another launch shows the running instance's
+  window and exits.
+- Launch at login is `SMAppService.mainApp` (Login Items). Only Release
+  builds register it, once on first launch; debug builds never touch Login
+  Items. Shepot deletes the LaunchAgent plist of earlier builds
+  (`com.kuziukov.shepot.agent`).
 - Agents never launch any `.app` bundle, including Xcode builds. Exercise
   diagnostics through `scripts/self-test.sh` instead. A developer may Run the
-  `Shepot` scheme in Xcode: the debug build unloads the login agent (or quits
-  another running instance) and runs as Shepot until it quits; opening
-  `/Applications/Shepot.app` restores the installed one.
-- Shepot opens its settings window itself only when started outside launchd
-  (`XPC_SERVICE_NAME` is not the agent label) or once per launch when macOS
-  permissions are missing; at login with permissions granted it stays quiet.
+  `Shepot` scheme in Xcode: the debug build quits the running instance and
+  runs as Shepot until it stops; opening `/Applications/Shepot.app` restores
+  the installed one.
+- Shepot opens its settings window itself unless launched as a login item or
+  with `--background`, and once per launch when macOS permissions are
+  missing; at login with permissions granted it stays quiet.
 - Never change the signing identity during an installation. Preserve the
   installed designated requirement: the existing Apple Development or
   Developer ID identity of team `3DX8D7L7Y6`.
@@ -43,8 +45,7 @@
   command-line self-tests (default suite: `all`).
 - `scripts/install-local.sh` builds Release into a temporary directory, signs
   with the stable local identity when available, replaces the single
-  installed bundle, and restarts the background agent without opening
-  another app window.
+  installed bundle, and relaunches Shepot quietly if it was running.
 
 ## Updates
 

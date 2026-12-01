@@ -148,18 +148,19 @@ if let diagnosticResult = runAudioCaptureDiagnostic(arguments: launchArguments) 
         exit(EXIT_FAILURE)
     }
 } else {
-    // Login (launchd passes --agent), Finder, Sparkle's relaunch and Xcode all
-    // run the same app: the dictation service with its settings window.
-    let managedByLaunchd = ProcessInfo.processInfo.environment["XPC_SERVICE_NAME"] == AGENT_LABEL
-    guard ShepotInstance.prepareLaunch(managedByLaunchd: managedByLaunchd) else {
-        exit(EXIT_SUCCESS)
-    }
+    // Login, Finder, Sparkle's relaunch and Xcode all run the same app: the
+    // dictation service with its settings window.
+    LegacyLaunchAgent.remove()
     let instanceLock: AgentInstanceLock
     do {
         let url = try shepotApplicationSupportDirectory().appendingPathComponent("Agent.lock")
         if let acquired = try AgentInstanceLock.acquire(at: url) {
             instanceLock = acquired
-        } else if !managedByLaunchd, let handedOver = ShepotInstance.handOffToRunningInstance(lockURL: url) {
+        } else if LegacyLaunchAgent.launchedThisProcess {
+            // An old KeepAlive job must not show a window every time it retries.
+            LegacyLaunchAgent.stopKeepAlive()
+            exit(EXIT_SUCCESS)
+        } else if let handedOver = ShepotInstance.handOffToRunningInstance(lockURL: url) {
             instanceLock = handedOver
         } else {
             log("startup skipped: another instance holds the instance lock")
