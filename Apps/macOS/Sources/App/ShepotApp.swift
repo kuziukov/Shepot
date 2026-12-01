@@ -453,6 +453,10 @@ final class ShepotApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
                            selector: #selector(externalCheckForUpdatesRequested(_:)),
                            name: CHECK_FOR_UPDATES_NOTIFICATION,
                            object: nil)
+        center.addObserver(self,
+                           selector: #selector(externalAutomaticUpdateChecksChanged(_:)),
+                           name: AUTOMATIC_UPDATE_CHECKS_NOTIFICATION,
+                           object: nil)
     }
 
     private func removeHotkeyCaptureObservers() {
@@ -463,6 +467,7 @@ final class ShepotApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         center.removeObserver(self, name: HOTKEY_CAPTURE_END_NOTIFICATION, object: nil)
         center.removeObserver(self, name: SETTINGS_CHANGED_NOTIFICATION, object: nil)
         center.removeObserver(self, name: CHECK_FOR_UPDATES_NOTIFICATION, object: nil)
+        center.removeObserver(self, name: AUTOMATIC_UPDATE_CHECKS_NOTIFICATION, object: nil)
     }
 
     @objc private func externalSettingsDidChange(_ notification: Notification) {
@@ -485,6 +490,7 @@ final class ShepotApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
             return
         }
         _ = settings.refreshFromDisk()
+        applyRecentTranscriptLimit()
         let nextInputPreference = settings.inputDevice
         if settings.speechModelProfile != activeSpeechModelProfile {
             guard startupTask == nil else { return }
@@ -6926,6 +6932,13 @@ final class ShepotApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
     @objc private func externalCheckForUpdatesRequested(_ notification: Notification) {
         log("update check requested by the control panel")
         checkForUpdatesClicked(nil)
+    }
+
+    /// Setting the property (not just the default) makes Sparkle reschedule.
+    @objc private func externalAutomaticUpdateChecksChanged(_ notification: Notification) {
+        guard let enabled = notification.userInfo?["enabled"] as? Bool else { return }
+        updaterController.updater.automaticallyChecksForUpdates = enabled
+        log("automatic update checks \(enabled ? "enabled" : "disabled") from the control panel")
     }
 
     @objc private func resetSpeechModelCacheClicked(_ sender: NSMenuItem) {

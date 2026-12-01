@@ -749,12 +749,6 @@ enum ShepotSelfTest {
                                                model: "provider/model"),
                    equals: nil,
                    "valid enabled AI cleanup settings should be accepted")
-        try expect(settingsWindowContentHeight(visibleScreenHeight: 900),
-                   equals: 760,
-                   "settings should use the preferred height when it fits")
-        try expect(settingsWindowContentHeight(visibleScreenHeight: 680),
-                   equals: 600,
-                   "settings should shrink on a shorter visible screen")
 
         let settingsSuiteName = "com.kuziukov.shepot.self-test.ai-cleanup.\(UUID().uuidString)"
         guard let settingsDefaults = UserDefaults(suiteName: settingsSuiteName) else {

@@ -45,7 +45,7 @@ final class AgentInstanceLock {
     }
 }
 
-struct AgentRuntimeState: Codable {
+struct AgentRuntimeState: Codable, Equatable {
     var status: String
     var detail: String
     var updatedAt: TimeInterval

@@ -62,6 +62,7 @@ let HOTKEY_CAPTURE_BEGIN_NOTIFICATION = Notification.Name("com.kuziukov.shepot.h
 let HOTKEY_CAPTURE_END_NOTIFICATION = Notification.Name("com.kuziukov.shepot.hotkey-capture-end")
 let SETTINGS_CHANGED_NOTIFICATION = Notification.Name("com.kuziukov.shepot.settings-changed")
 let CHECK_FOR_UPDATES_NOTIFICATION = Notification.Name("com.kuziukov.shepot.check-for-updates")
+let AUTOMATIC_UPDATE_CHECKS_NOTIFICATION = Notification.Name("com.kuziukov.shepot.automatic-update-checks")
 let HOTKEY_CAPTURE_FAILSAFE_SECONDS: TimeInterval = 45
 let HISTORY_HOTKEY_DEBOUNCE_SECONDS: TimeInterval = 0.25
 let DICTATION_ERROR_FLASH_SECONDS: TimeInterval = 1.5  // how long the menu-bar icon flags a dropped dictation before returning to idle
