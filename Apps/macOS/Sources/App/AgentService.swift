@@ -67,8 +67,8 @@ struct AgentRuntimeState: Codable, Equatable {
     /// "version (build)" of the running agent; lets a freshly updated
     /// control panel notice an agent still running the previous build.
     var bundleVersion: String? = nil
-    /// false for an agent started by Xcode or by hand; launchd cannot
-    /// restart or stop such an agent, so the panel must not try.
+    /// false for an agent started by Xcode or by hand; the panel stops it
+    /// by pid, and a restart replaces it with the installed launchd agent.
     var managedByLaunchd: Bool? = nil
 }
 
@@ -208,8 +208,12 @@ enum ShepotAgentService {
         "\(INSTALLED_APP_BUNDLE_PATH)/Contents/MacOS/Shepot"
     }
 
+    static var isInstalled: Bool {
+        FileManager.default.isExecutableFile(atPath: agentExecutablePath())
+    }
+
     static func installAndStart() throws {
-        guard FileManager.default.isExecutableFile(atPath: agentExecutablePath()) else {
+        guard isInstalled else {
             throw NSError(domain: "ShepotAgentService",
                           code: Int(ENOENT),
                           userInfo: [NSLocalizedDescriptionKey:
@@ -302,9 +306,24 @@ enum ShepotAgentService {
     }
 
     private static func terminateAgentProcesses() {
-        for pid in agentProcessIDs() {
+        var pids = Set(agentProcessIDs())
+        // An agent run from Xcode lives outside /Applications, so pgrep misses
+        // it; its pid is only in the state file.
+        if let pid = AgentRuntimeStateStore.read()?.pid, pid > 0, pid != getpid(),
+           processIsShepotAgent(pid: pid) {
+            pids.insert(pid)
+        }
+        for pid in pids {
             kill(pid, SIGTERM)
         }
+    }
+
+    /// Guards against a stale state file whose pid now belongs to another process.
+    private static func processIsShepotAgent(pid: Int32) -> Bool {
+        let result = run("/bin/ps", ["-o", "command=", "-p", "\(pid)"])
+        let command = result.output.trimmingCharacters(in: .whitespacesAndNewlines)
+        return result.status == 0
+            && command.hasSuffix("/Contents/MacOS/Shepot \(AGENT_ARGUMENT)")
     }
 
     private static func processIsAlive(pid: Int32) -> Bool {

@@ -38,15 +38,6 @@
       debugDocumentVersioning = "NO"
       debugServiceExtension = "internal"
       allowLocationSimulation = "YES">
-      <PreActions>
-         <ExecutionAction
-            ActionType = "Xcode.IDEStandardExecutionActionsCore.ExecutionActionType.ShellScriptAction">
-            <ActionContent
-               title = "Stop the installed background agent"
-               scriptText = "# The debug agent needs the single-instance lock and the global hotkey.&#10;# Opening /Applications/Shepot.app afterwards starts the installed agent again.&#10;/bin/launchctl bootout &quot;gui/$(id -u)/com.kuziukov.shepot.agent&quot; &gt;/dev/null 2&gt;&amp;1 || true&#10;">
-            </ActionContent>
-         </ExecutionAction>
-      </PreActions>
       <BuildableProductRunnable
          runnableDebuggingMode = "0">
          <BuildableReference
@@ -58,10 +49,6 @@
          </BuildableReference>
       </BuildableProductRunnable>
       <CommandLineArguments>
-         <CommandLineArgument
-            argument = "--agent"
-            isEnabled = "YES">
-         </CommandLineArgument>
          <CommandLineArgument
             argument = "--self-test all"
             isEnabled = "NO">

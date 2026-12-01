@@ -85,6 +85,7 @@ final class ControlPanelModel {
     private(set) var downloadsRevision = 0
     private(set) var agentState: AgentRuntimeState?
     private(set) var agentRunning = false
+    private(set) var appInstalled = true
     private(set) var granted: [Permission: Bool] = [:]
     private(set) var inputDevices: [AudioInputDevice] = []
     private(set) var hasAIKey = false
@@ -122,6 +123,8 @@ final class ControlPanelModel {
         if state != agentState { agentState = state }
         let running = ShepotAgentService.isAgentRunning()
         if running != agentRunning { agentRunning = running }
+        let installed = ShepotAgentService.isInstalled
+        if installed != appInstalled { appInstalled = installed }
         let permissions = Dictionary(uniqueKeysWithValues: Permission.allCases.map { ($0, Permissions.isGranted($0)) })
         if permissions != granted {
             granted = permissions
@@ -178,8 +181,8 @@ final class ControlPanelModel {
         if running, let state {
             if agentRunsOutsideLaunchd, ["ready", "recording", "transcribing"].contains(state.status) {
                 return (t("Работает (запущено из Xcode)", "Running (started from Xcode)"),
-                        t("Эту службу останавливают и перезапускают кнопками Xcode.",
-                          "Stop and restart this service from Xcode."),
+                        t("Отладочная сборка. «Перезапустить» вернёт установленную версию из Applications.",
+                          "Debug build. Restart switches back to the installed version in Applications."),
                         .green)
             }
             if ["ready", "recording", "transcribing"].contains(state.status) {
@@ -197,6 +200,12 @@ final class ControlPanelModel {
                     t("Фоновый процесс запущен и готовит модель.", "The background process is preparing the model."),
                     .orange)
         }
+        if !appInstalled {
+            return (t("Не установлено", "Not Installed"),
+                    t("Служба запускается только из /Applications/Shepot.app. Из исходников установите её командой scripts/install-local.sh.",
+                      "The service runs only from /Applications/Shepot.app. From source, install it with scripts/install-local.sh."),
+                    .secondary)
+        }
         return (settings.agentEnabled ? t("Остановлена", "Stopped") : t("Выключена", "Off"),
                 t("Хоткей не работает, пока служба не запущена.",
                   "The shortcut is unavailable until the service starts."),
@@ -211,8 +220,8 @@ final class ControlPanelModel {
 
     var canRestartService: Bool { serviceOperation == nil && agentState?.status != "starting" }
 
-    /// An agent run from Xcode is stopped from Xcode; the launchd controls
-    /// would act on /Applications/Shepot.app instead.
+    /// An agent run from Xcode is not a launchd job: Stop terminates it by
+    /// pid, and Restart starts /Applications/Shepot.app in its place.
     var agentRunsOutsideLaunchd: Bool {
         agentRunning && agentState?.managedByLaunchd == false
     }

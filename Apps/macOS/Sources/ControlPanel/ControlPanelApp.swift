@@ -19,7 +19,7 @@ final class ShepotControlPanelApp: NSObject, NSApplicationDelegate, NSWindowDele
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        guard ShepotControlPanelRegistry.claimCurrentPanel() else {
+        guard claimPanel() else {
             _ = ShepotControlPanelRegistry.activateExistingPanelIfPresent()
             NSApp.terminate(nil)
             return
@@ -28,7 +28,8 @@ final class ShepotControlPanelApp: NSObject, NSApplicationDelegate, NSWindowDele
         NSApp.mainMenu = makeMainMenu()
         showWindow()
         startRefreshTimer()
-        if model.settings.agentEnabled && !ShepotAgentService.isAgentLoadedOrRunning() {
+        if model.settings.agentEnabled, ShepotAgentService.isInstalled,
+           !ShepotAgentService.isAgentLoadedOrRunning() {
             model.beginServiceOperation(.starting)
         } else if model.settings.agentEnabled, agentRunsPreviousBuild() {
             // Sparkle relaunches this panel after replacing the bundle, but
@@ -36,6 +37,19 @@ final class ShepotControlPanelApp: NSObject, NSApplicationDelegate, NSWindowDele
             log("control panel restarting agent built as \(AgentRuntimeStateStore.read()?.bundleVersion ?? "?")")
             model.beginServiceOperation(.restarting)
         }
+    }
+
+    /// A build run from Xcode closes an open installed window and takes its
+    /// place; otherwise Run would only bring the installed window forward.
+    private func claimPanel() -> Bool {
+        if ShepotControlPanelRegistry.claimCurrentPanel() { return true }
+        guard Bundle.main.bundlePath != INSTALLED_APP_BUNDLE_PATH,
+              ShepotControlPanelRegistry.terminateExistingPanelIfPresent() else { return false }
+        for _ in 0..<20 {
+            Thread.sleep(forTimeInterval: 0.1)
+            if ShepotControlPanelRegistry.claimCurrentPanel() { return true }
+        }
+        return false
     }
 
     private func agentRunsPreviousBuild() -> Bool {

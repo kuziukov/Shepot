@@ -179,9 +179,7 @@ private struct ServiceStatusRow: View {
                 }
             }
             Spacer(minLength: 8)
-            if model.agentRunsOutsideLaunchd {
-                EmptyView()
-            } else if model.agentRunning {
+            if model.agentRunning {
                 Button(model.t("Перезапустить", "Restart")) { model.restartService() }
                     .disabled(!model.canRestartService)
                 Button(model.t("Остановить", "Stop")) { model.confirmingStop = true }
@@ -189,7 +187,7 @@ private struct ServiceStatusRow: View {
             } else {
                 Button(model.t("Запустить", "Start")) { model.startService() }
                     .buttonStyle(.borderedProminent)
-                    .disabled(model.serviceOperation != nil)
+                    .disabled(model.serviceOperation != nil || !model.appInstalled)
             }
         }
         .padding(.vertical, 4)

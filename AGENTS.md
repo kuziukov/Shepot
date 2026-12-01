@@ -20,9 +20,12 @@
   DerivedData.
 - Agents never launch any `.app` bundle, including Xcode builds. Exercise
   diagnostics through `scripts/self-test.sh` instead. A developer may Run the
-  `Shepot` scheme in Xcode: it stops the installed agent first and runs the
-  debug build as the agent, which also opens its settings window; opening
-  `/Applications/Shepot.app` restores the installed agent.
+  `Shepot` scheme in Xcode: it opens only the debug build's settings window,
+  which replaces an open installed window and controls the installed agent.
+  Debugging the agent itself is opt-in through the `Shepot Agent` scheme: it
+  stops the installed agent and runs the debug build as the agent; Restart in
+  the settings window or opening `/Applications/Shepot.app` restores the
+  installed agent.
 - The agent opens the settings window itself only when started outside
   launchd (`XPC_SERVICE_NAME` is not the agent label) or once per launch when
   macOS permissions are missing; at login with permissions granted it stays
