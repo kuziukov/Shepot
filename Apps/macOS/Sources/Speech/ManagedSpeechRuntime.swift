@@ -125,6 +125,7 @@ extension ManagedSpeechRuntime {
         defer { try? FileManager.default.removeItem(at: directory) }
         let fixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent()
             .appendingPathComponent("scripts/runtime-download-fixture.py")
         let server = Process()
         let output = Pipe()

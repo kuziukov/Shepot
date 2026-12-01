@@ -1,4 +1,4 @@
-The notch glow in `Apps/macOS/Sources/NotchGlow.swift` retains the layered
+The notch glow in `Apps/macOS/Sources/UI/NotchGlow.swift` retains the layered
 angular-gradient approach and palette from Jacob Mobin’s AppleIntelligenceGlowEffect.
 The renderer now uses Core Animation with cached Gaussian masks, driven by the
 application’s display link. It has no visible stroke, filled camera shape, random
