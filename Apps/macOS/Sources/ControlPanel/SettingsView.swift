@@ -112,11 +112,6 @@ private struct GeneralPane: View {
             }
 
             Section {
-                Toggle(isOn: $model.showInMenuBar) {
-                    SettingLabel(title: model.t("Значок в строке меню", "Menu bar icon"),
-                                 detail: model.t("Показывает состояние и быстрые действия. Если скрыть, открывайте Shepot из Программ или Spotlight.",
-                                                 "Shows status and quick actions. When hidden, open Shepot from Applications or Spotlight."))
-                }
                 Picker(model.t("Язык интерфейса", "Interface language"), selection: $model.language) {
                     Text("Русский").tag(InterfaceLanguage.russian)
                     Text("English").tag(InterfaceLanguage.english)

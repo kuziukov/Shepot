@@ -374,11 +374,6 @@ final class ControlPanelModel {
 
     // MARK: General settings
 
-    var showInMenuBar: Bool {
-        get { _ = settingsRevision; return settings.showInMenuBar }
-        set { settings.showInMenuBar = newValue; settingsDidChange() }
-    }
-
     var automaticUpdateChecks: Bool {
         get {
             _ = settingsRevision

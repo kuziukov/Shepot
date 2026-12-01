@@ -72,7 +72,6 @@ final class Settings: @unchecked Sendable {
     private static let keyMuteWhileRecording = "mute_while_recording"
     private static let keyPlayFeedbackSounds = "play_feedback_sounds"
     private static let keyShowInDock = "show_in_dock"
-    private static let keyShowInMenuBar = "show_in_menu_bar"
     private static let keyInputDevice = "input_device"
     private static let keyAudioFileTranscriptionOutputDirectory = "audio_file_transcription_output_directory_v1"
     private static let keyTranscriptCorrections = "transcript_corrections"
@@ -496,15 +495,6 @@ final class Settings: @unchecked Sendable {
             return defaults.bool(forKey: Self.keyShowInDock)
         }
         set { defaults.set(newValue, forKey: Self.keyShowInDock) }
-    }
-
-    var showInMenuBar: Bool {
-        get {
-            // On by default: the icon is how a background utility shows it is running.
-            if defaults.object(forKey: Self.keyShowInMenuBar) == nil { return true }
-            return defaults.bool(forKey: Self.keyShowInMenuBar)
-        }
-        set { defaults.set(newValue, forKey: Self.keyShowInMenuBar) }
     }
 
     var inputDevice: String {

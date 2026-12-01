@@ -1351,7 +1351,9 @@ final class ShepotApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         statusItem.button?.setAccessibilityLabel("Shepot")
         statusItem.button?.toolTip = "Shepot"
         statusItem.length = NSStatusItem.squareLength
-        statusItem.isVisible = settings.showInMenuBar
+        // Always shown: the icon is the only sign that the background service runs.
+        // People who want it gone hide it in System Settings → Menu Bar.
+        statusItem.isVisible = true
     }
 
     private func tintedCopy(of source: NSImage, with color: NSColor) -> NSImage {
