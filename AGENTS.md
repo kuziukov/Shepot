@@ -3,12 +3,8 @@
 ## Layout
 
 - `Shepot.xcodeproj` is the single build definition. The `Shepot` target is
-  the macOS app; its folder `Apps/macOS` is a synchronized group, so files
-  added there join the target automatically.
-- `ShepotKit/` is a local Swift package shared with the planned iOS app.
-  It must not import AppKit, UIKit, or use launchd/process APIs; macOS-only
-  code stays in `Apps/macOS`.
-- An iOS app goes in `Apps/iOS` as a second target linking `ShepotKit`.
+  the macOS app; its folder `Shepot/` is a synchronized group, so files added
+  there join the target automatically.
 
 ## One Installed Application
 

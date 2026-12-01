@@ -8,17 +8,15 @@
 
 /* Begin PBXBuildFile section */
 		5E0000000000000000000016 /* FluidAudio in Frameworks */ = {isa = PBXBuildFile; productRef = 5E0000000000000000000014 /* FluidAudio */; };
-		5E0000000000000000000017 /* ShepotKit in Frameworks */ = {isa = PBXBuildFile; productRef = 5E0000000000000000000015 /* ShepotKit */; };
 		5E000000000000000000001B /* Sparkle in Frameworks */ = {isa = PBXBuildFile; productRef = 5E000000000000000000001A /* Sparkle */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
 		5E0000000000000000000004 /* Shepot.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Shepot.app; sourceTree = BUILT_PRODUCTS_DIR; };
-		5E0000000000000000000018 /* ShepotKit */ = {isa = PBXFileReference; lastKnownFileType = wrapper; path = ShepotKit; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
-		5E0000000000000000000006 /* Exceptions for "Apps/macOS" folder in "Shepot" target */ = {
+		5E0000000000000000000006 /* Exceptions for "Shepot" folder in "Shepot" target */ = {
 			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
 			membershipExceptions = (
 				Info.plist,
@@ -29,12 +27,12 @@
 /* End PBXFileSystemSynchronizedBuildFileExceptionSet section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
-		5E0000000000000000000005 /* Apps/macOS */ = {
+		5E0000000000000000000005 /* Shepot */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
 			exceptions = (
-				5E0000000000000000000006 /* Exceptions for "Apps/macOS" folder in "Shepot" target */,
+				5E0000000000000000000006 /* Exceptions for "Shepot" folder in "Shepot" target */,
 			);
-			path = Apps/macOS;
+			path = Shepot;
 			sourceTree = "<group>";
 		};
 /* End PBXFileSystemSynchronizedRootGroup section */
@@ -45,7 +43,6 @@
 			buildActionMask = 2147483647;
 			files = (
 				5E0000000000000000000016 /* FluidAudio in Frameworks */,
-				5E0000000000000000000017 /* ShepotKit in Frameworks */,
 				5E000000000000000000001B /* Sparkle in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -56,8 +53,7 @@
 		5E0000000000000000000002 = {
 			isa = PBXGroup;
 			children = (
-				5E0000000000000000000005 /* Apps/macOS */,
-				5E0000000000000000000018 /* ShepotKit */,
+				5E0000000000000000000005 /* Shepot */,
 				5E0000000000000000000003 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -87,12 +83,11 @@
 			dependencies = (
 			);
 			fileSystemSynchronizedGroups = (
-				5E0000000000000000000005 /* Apps/macOS */,
+				5E0000000000000000000005 /* Shepot */,
 			);
 			name = Shepot;
 			packageProductDependencies = (
 				5E0000000000000000000014 /* FluidAudio */,
-				5E0000000000000000000015 /* ShepotKit */,
 				5E000000000000000000001A /* Sparkle */,
 			);
 			productName = Shepot;
@@ -126,7 +121,6 @@
 			minimizedProjectReferenceProxies = 1;
 			packageReferences = (
 				5E0000000000000000000012 /* XCRemoteSwiftPackageReference "FluidAudio" */,
-				5E0000000000000000000013 /* XCLocalSwiftPackageReference "ShepotKit" */,
 				5E0000000000000000000019 /* XCRemoteSwiftPackageReference "Sparkle" */,
 			);
 			preferredProjectObjectVersion = 77;
@@ -234,14 +228,14 @@
 		5E0000000000000000000010 /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
-				CODE_SIGN_ENTITLEMENTS = Apps/macOS/Shepot.entitlements;
+				CODE_SIGN_ENTITLEMENTS = Shepot/Shepot.entitlements;
 				"CODE_SIGN_IDENTITY[sdk=macosx*]" = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = NO;
 				DEVELOPMENT_TEAM = 3DX8D7L7Y6;
 				ENABLE_HARDENED_RUNTIME = YES;
 				GENERATE_INFOPLIST_FILE = NO;
-				INFOPLIST_FILE = Apps/macOS/Info.plist;
+				INFOPLIST_FILE = Shepot/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = Shepot;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
@@ -257,14 +251,14 @@
 		5E0000000000000000000011 /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
-				CODE_SIGN_ENTITLEMENTS = Apps/macOS/Shepot.entitlements;
+				CODE_SIGN_ENTITLEMENTS = Shepot/Shepot.entitlements;
 				"CODE_SIGN_IDENTITY[sdk=macosx*]" = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = NO;
 				DEVELOPMENT_TEAM = 3DX8D7L7Y6;
 				ENABLE_HARDENED_RUNTIME = YES;
 				GENERATE_INFOPLIST_FILE = NO;
-				INFOPLIST_FILE = Apps/macOS/Info.plist;
+				INFOPLIST_FILE = Shepot/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = Shepot;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
@@ -300,13 +294,6 @@
 		};
 /* End XCConfigurationList section */
 
-/* Begin XCLocalSwiftPackageReference section */
-		5E0000000000000000000013 /* XCLocalSwiftPackageReference "ShepotKit" */ = {
-			isa = XCLocalSwiftPackageReference;
-			relativePath = ShepotKit;
-		};
-/* End XCLocalSwiftPackageReference section */
-
 /* Begin XCRemoteSwiftPackageReference section */
 		5E0000000000000000000012 /* XCRemoteSwiftPackageReference "FluidAudio" */ = {
 			isa = XCRemoteSwiftPackageReference;
@@ -331,11 +318,6 @@
 			isa = XCSwiftPackageProductDependency;
 			package = 5E0000000000000000000012 /* XCRemoteSwiftPackageReference "FluidAudio" */;
 			productName = FluidAudio;
-		};
-		5E0000000000000000000015 /* ShepotKit */ = {
-			isa = XCSwiftPackageProductDependency;
-			package = 5E0000000000000000000013 /* XCLocalSwiftPackageReference "ShepotKit" */;
-			productName = ShepotKit;
 		};
 		5E000000000000000000001A /* Sparkle */ = {
 			isa = XCSwiftPackageProductDependency;

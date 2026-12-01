@@ -4,11 +4,11 @@
 // (App/ShepotApp.swift) with its settings window (ControlPanel/) — or a
 // command-line self-test (`--self-test`, Tests/) or diagnostic.
 //
-// Sources are grouped by area: App (lifecycle, agent service), Audio,
-// Input (hotkeys, text insertion), Speech (models, transcription),
-// Text (corrections, post-processing, AI cleanup), Core (settings,
-// constants, history), UI (HUD, overlays) and ControlPanel. Code free of
-// AppKit and launchd moves to the shared ShepotKit package over time.
+// Sources are grouped by area: App (lifecycle, single instance, login
+// item), Audio, Input (hotkeys, text insertion), Speech (models,
+// transcription), Text (corrections, post-processing, AI cleanup), Core
+// (settings, constants, history), UI (HUD, overlays) and ControlPanel
+// (settings window).
 //
 // Architectural invariants the build relies on are documented in
 // ../../../../AGENTS.md — read that before refactoring concurrency,

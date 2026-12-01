@@ -94,7 +94,7 @@ if [[ -d "$SPARKLE" ]]; then
     codesign "${SIGN_ARGS[@]}" "$SPARKLE/Versions/B/Updater.app"
     codesign "${SIGN_ARGS[@]}" "$SPARKLE"
 fi
-codesign "${SIGN_ARGS[@]}" --entitlements "$ROOT_DIR/Apps/macOS/Shepot.entitlements" "$STAGE_APP"
+codesign "${SIGN_ARGS[@]}" --entitlements "$ROOT_DIR/Shepot/Shepot.entitlements" "$STAGE_APP"
 codesign --verify --deep --strict "$STAGE_APP"
 
 mkdir -p "$(dirname "$OUTPUT_APP")"
