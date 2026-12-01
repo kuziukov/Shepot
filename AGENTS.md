@@ -21,8 +21,12 @@
 - Agents never launch any `.app` bundle, including Xcode builds. Exercise
   diagnostics through `scripts/self-test.sh` instead. A developer may Run the
   `Shepot` scheme in Xcode: it stops the installed agent first and runs the
-  debug build as the agent; opening `/Applications/Shepot.app` restores the
-  installed agent.
+  debug build as the agent, which also opens its settings window; opening
+  `/Applications/Shepot.app` restores the installed agent.
+- The agent opens the settings window itself only when started outside
+  launchd (`XPC_SERVICE_NAME` is not the agent label) or once per launch when
+  macOS permissions are missing; at login with permissions granted it stays
+  quiet.
 - Never change the signing identity during an installation. Preserve the
   installed designated requirement: the existing Apple Development or
   Developer ID identity of team `3DX8D7L7Y6`.

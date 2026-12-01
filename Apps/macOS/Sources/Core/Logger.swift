@@ -29,7 +29,9 @@ final class Logger: @unchecked Sendable {
     init() {
         let logs = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("Logs", isDirectory: true)
-        url = logs.appendingPathComponent("Shepot.log")
+        // Self-tests log fixture failures on purpose; keep them out of the app's log.
+        let selfTest = CommandLine.arguments.dropFirst().first == "--self-test"
+        url = logs.appendingPathComponent(selfTest ? "Shepot-selftest.log" : "Shepot.log")
     }
 
     func log(_ msg: String) {

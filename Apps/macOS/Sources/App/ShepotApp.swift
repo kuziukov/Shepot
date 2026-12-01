@@ -155,6 +155,7 @@ final class ShepotApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var statisticsOverlayGlobalDismissMonitor: Any?
     private var statisticsOverlayLocalDismissMonitor: Any?
     private var controlPanelLaunchInProgress = false
+    private var didOpenWindowForMissingPermissions = false
     private var controlPanelProcess: Process?
 
     /// Local transcript archive, newest first. UI applies the user's visible limit.
@@ -349,6 +350,11 @@ final class ShepotApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         hotkey.setHistoryHotkey(settings.configuredHistoryHotkey)
         hotkey.setTriggerMode(settings.triggerMode)
         startStartup(reason: "launch")
+        // launchd starts the agent quietly at login. Started any other way
+        // (Xcode, a manual launch) it opens its window, as any app does.
+        if ProcessInfo.processInfo.environment["XPC_SERVICE_NAME"] != AGENT_LABEL {
+            openWindowAutomatically(reason: "launched outside launchd")
+        }
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -1216,6 +1222,19 @@ final class ShepotApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         startPermissionReadinessMonitor(reason: reason)
         setMenuBarState(.loading)
         rebuildMenu()
+        // Without these permissions the shortcut silently does nothing; show
+        // the window with the Grant buttons once instead of waiting quietly.
+        if !didOpenWindowForMissingPermissions {
+            didOpenWindowForMissingPermissions = true
+            openWindowAutomatically(reason: "missing \(missing.map(\.rawValue).joined(separator: ", "))")
+        }
+    }
+
+    /// Never during self-tests: they create agents and must not spawn windows.
+    private func openWindowAutomatically(reason: String) {
+        guard !CommandLine.arguments.contains("--self-test") else { return }
+        log("opening the Shepot window: \(reason)")
+        openControlPanelFromAgent()
     }
 
     private func missingPermissions() -> [Permission] {
