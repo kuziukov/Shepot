@@ -242,6 +242,15 @@ enum ShepotAgentService {
         writeStoppedState()
     }
 
+    /// Called by the agent itself. `bootout` signals this very process, so the
+    /// stopped state and plist removal happen first; without the unload,
+    /// KeepAlive would relaunch the agent right after it exits.
+    static func unloadFromAgent() {
+        try? FileManager.default.removeItem(at: launchAgentURL)
+        writeStoppedState()
+        _ = runLaunchctl(["bootout", launchService])
+    }
+
     static func isAgentRunning() -> Bool {
         if let state = AgentRuntimeStateStore.read(),
            state.pid > 0,

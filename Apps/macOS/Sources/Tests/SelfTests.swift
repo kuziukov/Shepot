@@ -434,6 +434,7 @@ enum ShepotSelfTest {
         try MainActor.assumeIsolated { try LocalModelDownloads.testLifecycle() }
         try MainActor.assumeIsolated { try ShepotControlPanelApp.testLocalModelDownloadHitTarget() }
         try MainActor.assumeIsolated { try ShepotControlPanelApp.testPermissionRecoveryUI() }
+        try MainActor.assumeIsolated { try ShepotApp.testStatusMenu() }
         try testAgentInstanceLock()
         try testLocalSpeechStorage()
         try testHotkey()

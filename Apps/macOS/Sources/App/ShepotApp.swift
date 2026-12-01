@@ -52,7 +52,6 @@ final class ShepotApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var isCoreRuntimeReady = false
     private var isSpeechModelReady = false
     private var isTerminating = false
-    private var isResettingSpeechModelCache = false
     private var isSwitchingSpeechModel = false
     private var activeSpeechModelProfile: SpeechModelProfile = .productionDefault
     private var fallbackSpeechModelProfileAfterStartupFailure: SpeechModelProfile?
@@ -96,7 +95,6 @@ final class ShepotApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var hotkeyRecorder: HotkeyRecorderController?
     private var shouldResumeRuntimeAfterWake = false
     private var didLogDeferredWakeRecovery = false
-    private var didOfferSetupChecklistThisLaunch = false
     private var setupChecklistWindow: NSWindow?
     private var setupChecklistRefreshTimer: Timer?
     private var hotkeyTestSucceeded = false
@@ -1324,19 +1322,17 @@ final class ShepotApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     private func updateMenuBarVisibility() {
-        statusItem.menu = nil
-        statusItem.button?.target = self
-        statusItem.button?.action = #selector(menuBarIconClicked(_:))
+        if statusItem.menu == nil {
+            // Filled in menuNeedsUpdate so the status line is current on open.
+            let menu = NSMenu()
+            menu.autoenablesItems = false
+            menu.delegate = self
+            statusItem.menu = menu
+        }
         statusItem.button?.setAccessibilityLabel("Shepot")
-        statusItem.button?.toolTip = settings.interfaceLanguage == .russian
-            ? "Открыть панель управления Shepot"
-            : "Open Shepot Control Panel"
+        statusItem.button?.toolTip = "Shepot"
         statusItem.length = NSStatusItem.squareLength
         statusItem.isVisible = settings.showInMenuBar
-    }
-
-    @objc private func menuBarIconClicked(_ sender: NSStatusBarButton) {
-        openControlPanelFromAgent()
     }
 
     private func tintedCopy(of source: NSImage, with color: NSColor) -> NSImage {
@@ -3508,26 +3504,11 @@ final class ShepotApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         return flat.count > 60 ? String(flat.prefix(60)) + "…" : flat
     }
 
-    @objc private func historyClicked(_ sender: NSMenuItem) {
-        guard let s = sender.representedObject as? String else { return }
-        copyHistoryText(s)
-    }
-
     private func copyHistoryText(_ text: String) {
         let pb = NSPasteboard.general
         pb.clearContents()
         pb.setString(text, forType: .string)
         log("history copied to clipboard (\(text.count) chars)")
-    }
-
-    @objc private func clearHistoryClicked(_ sender: NSMenuItem) {
-        guard !history.isEmpty else { return }
-        let count = history.count
-        history.removeAll()
-        historyOverlayPage = 0
-        settings.recentTranscriptEntries = []
-        log("history cleared (\(count) entries)")
-        rebuildMenu()
     }
 
     private func toggleHistoryOverlay() {
@@ -3866,26 +3847,6 @@ final class ShepotApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         log("history entry deleted from overlay (\(visibleHistory.count) visible, \(history.count) archived)")
         rebuildMenu()
         showHistoryOverlay()
-    }
-
-    @objc private func copyLastHistoryOverlayClicked(_ sender: NSButton) {
-        guard let newest = visibleHistory.first else { return }
-        copyHistoryText(newest.text)
-    }
-
-    @objc private func clearHistoryOverlayClicked(_ sender: NSButton) {
-        guard !history.isEmpty else { return }
-        let count = history.count
-        history.removeAll()
-        historyOverlayPage = 0
-        settings.recentTranscriptEntries = []
-        log("history cleared from overlay (\(count) entries)")
-        rebuildMenu()
-        showHistoryOverlay()
-    }
-
-    @objc private func closeHistoryOverlayClicked(_ sender: NSButton) {
-        closeHistoryOverlay()
     }
 
     private func closeHistoryOverlay() {
@@ -4461,93 +4422,20 @@ final class ShepotApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         openControlPanelFromAgent()
     }
 
-    @objc private func quitClicked(_ sender: NSMenuItem) {
-        guard confirmStopDictation() else { return }
-        NSApp.terminate(self)
-    }
-
     private func confirmStopDictation() -> Bool {
+        let language = settings.interfaceLanguage
+        let shortcut = localizedHotkeyName(hotkey.hotkey, language: language)
         let alert = NSAlert()
         alert.alertStyle = .warning
-        alert.messageText = "Stop Shepot?"
-        alert.informativeText = "The \(hotkey.hotkey.name) dictation shortcut will stop until you open Shepot again. Use Close to hide windows while keeping dictation running."
-        alert.addButton(withTitle: "Keep Running")
-        alert.addButton(withTitle: "Stop Dictation")
+        alert.messageText = localizedText("Выйти из Shepot?", "Quit Shepot?", language: language)
+        alert.informativeText = localizedText(
+            "Диктовка по \(shortcut) перестанет работать, пока вы снова не откроете Shepot.",
+            "Dictation with \(shortcut) stops until you open Shepot again.",
+            language: language)
+        alert.addButton(withTitle: localizedText("Продолжить работу", "Keep Running", language: language))
+        alert.addButton(withTitle: localizedText("Выйти", "Quit", language: language))
+        NSApp.activate(ignoringOtherApps: true)
         return alert.runModal() == .alertSecondButtonReturn
-    }
-
-    @objc private func cancelRecordingClicked(_ sender: NSMenuItem) {
-        cancelActiveRecording(reason: "menu")
-    }
-
-    @objc private func copyDiagnosticsClicked(_ sender: NSMenuItem) {
-        copyDiagnosticsToClipboard()
-    }
-
-    private func copyDiagnosticsToClipboard() {
-        let text = diagnosticsText()
-        let pb = NSPasteboard.general
-        pb.clearContents()
-        pb.setString(text, forType: .string)
-        log("diagnostics copied to clipboard")
-    }
-
-    private func openDiagnosticLog() {
-        NSWorkspace.shared.open(Logger.shared.fileURL)
-        log("diagnostics log opened")
-    }
-
-    private func showPreviousExitNoticeIfAppropriate() {
-        guard !isTerminating else { return }
-        showAppForModal()
-        let alert = NSAlert()
-        alert.alertStyle = .informational
-        alert.messageText = "Shepot Reopened After an Unexpected Exit"
-        alert.informativeText = """
-            Shepot appears to have exited last time without a normal shutdown. Nothing was sent anywhere.
-
-            You can copy a privacy-safe diagnostics report or open the local log if you want to file an issue.
-            """
-        alert.addButton(withTitle: "Copy Diagnostics")
-        alert.addButton(withTitle: "Open Log")
-        alert.addButton(withTitle: "Not Now")
-
-        let response = alert.runModal()
-        if response == .alertFirstButtonReturn {
-            copyDiagnosticsToClipboard()
-        } else if response == .alertSecondButtonReturn {
-            openDiagnosticLog()
-        }
-    }
-
-    @objc private func saveDiagnosticsClicked(_ sender: NSMenuItem) {
-        showAppForModal()
-        let panel = NSSavePanel()
-        panel.title = "Save Diagnostics"
-        panel.message = "Save a privacy-safe diagnostics report for a GitHub issue."
-        panel.prompt = "Save"
-        panel.nameFieldStringValue = "Shepot Diagnostics.txt"
-        panel.allowedContentTypes = [.plainText]
-        panel.canCreateDirectories = true
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-
-        do {
-            try diagnosticsText().write(to: url, atomically: true, encoding: .utf8)
-            log("diagnostics saved to \(privacySafeLogPath(url))")
-        } catch {
-            showDiagnosticsSaveError(error)
-        }
-    }
-
-    private func showDiagnosticsSaveError(_ error: Error) {
-        log("diagnostics save failed: \(error.localizedDescription)")
-        showAppForModal()
-        let alert = NSAlert()
-        alert.alertStyle = .warning
-        alert.messageText = "Diagnostics couldn't be saved"
-        alert.informativeText = error.localizedDescription
-        alert.addButton(withTitle: "OK")
-        alert.runModal()
     }
 
     // MARK: - Menu
@@ -4611,206 +4499,6 @@ final class ShepotApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         return ("starting", "Starting dictation service.")
     }
 
-    private func buildMenu() -> NSMenu {
-        let menu = NSMenu()
-        menu.autoenablesItems = false
-
-        // Status row.
-        let statusTitle = menuStatusTitle()
-        let status = NSMenuItem(title: statusTitle, action: nil, keyEquivalent: "")
-        status.isEnabled = false
-        if let failure = startupFailure {
-            status.toolTip = failure.detail
-        }
-        menu.addItem(status)
-        if shouldShowSpeechModelProgressRow {
-            menu.addItem(buildSpeechModelProgressItem())
-        }
-
-        menu.addItem(.separator())
-
-        if isRecording {
-            let cancel = NSMenuItem(title: "Cancel Recording",
-                                    action: #selector(cancelRecordingClicked(_:)),
-                                    keyEquivalent: "")
-            cancel.target = self
-            menu.addItem(cancel)
-            menu.addItem(.separator())
-        }
-
-        if let failure = startupFailure {
-            let retry = NSMenuItem(title: failure.retryTitle,
-                                   action: #selector(retryStartupClicked(_:)),
-                                   keyEquivalent: "")
-            retry.target = self
-            retry.toolTip = failure.detail
-            retry.isEnabled = startupTask == nil
-            menu.addItem(retry)
-            menu.addItem(.separator())
-        }
-
-        // Permission rows — visible only while something is missing.
-        var addedPermRow = false
-        for p in Permission.allCases where !Permissions.isGranted(p) {
-            menu.addItem(buildPermissionItem(p))
-            addedPermRow = true
-        }
-        if addedPermRow { menu.addItem(.separator()) }
-
-        // History: keep one-click access to the last transcript, but
-        // hide transcript preview text inside the submenu so the menu
-        // stays stable even after long dictations.
-        if let newest = visibleHistory.first {
-            let inline = NSMenuItem(title: "Copy Last Transcript",
-                                    action: #selector(historyClicked(_:)),
-                                    keyEquivalent: "")
-            inline.target = self
-            inline.representedObject = newest.text
-            inline.toolTip = newest.text
-            menu.addItem(inline)
-
-            menu.addItem(buildRecentTranscriptsItem())
-
-            menu.addItem(.separator())
-        }
-
-        // Settings submenu.
-        menu.addItem(buildSettingsItem())
-        menu.addItem(buildSupportItem())
-        menu.addItem(.separator())
-
-        // Route through our own selector rather than `NSApp.terminate(_:)`
-        // directly. macOS auto-decorates items whose action is the
-        // system terminate: selector with a destructive-action glyph
-        // (visible in the state-column slot), which is the *only* item
-        // in the menu that gets such an indicator — every other row
-        // sits flush against the left edge. The wrapper produces the
-        // identical behaviour with no auto-glyph.
-        let quit = NSMenuItem(title: "Quit Shepot",
-                              action: #selector(quitClicked(_:)),
-                              keyEquivalent: "q")
-        quit.target = self
-        menu.addItem(quit)
-        return menu
-    }
-
-    private func buildRecentTranscriptsItem() -> NSMenuItem {
-        let parent = NSMenuItem(title: "Recent Transcripts", action: nil, keyEquivalent: "")
-        let sub = NSMenu()
-        sub.autoenablesItems = false
-
-        for entry in visibleHistory {
-            let item = NSMenuItem(title: previewLine(for: entry.text),
-                                  action: #selector(historyClicked(_:)),
-                                  keyEquivalent: "")
-            item.target = self
-            item.representedObject = entry.text
-            item.toolTip = entry.text
-            sub.addItem(item)
-        }
-
-        sub.addItem(.separator())
-
-        let clear = NSMenuItem(title: "Clear Recent Transcripts",
-                               action: #selector(clearHistoryClicked(_:)),
-                               keyEquivalent: "")
-        clear.target = self
-        sub.addItem(clear)
-
-        parent.submenu = sub
-        return parent
-    }
-
-    private func buildSupportItem() -> NSMenuItem {
-        let parent = NSMenuItem(title: "Support", action: nil, keyEquivalent: "")
-        let sub = NSMenu()
-        sub.autoenablesItems = false
-
-        let setup = NSMenuItem(title: "Setup Checklist…",
-                               action: #selector(showSetupChecklistClicked(_:)),
-                               keyEquivalent: "")
-        setup.target = self
-        sub.addItem(setup)
-
-        sub.addItem(.separator())
-
-        let checkUpdates = NSMenuItem(title: "Check for Updates…",
-                                      action: #selector(checkForUpdatesClicked(_:)),
-                                      keyEquivalent: "")
-        checkUpdates.target = self
-        checkUpdates.isEnabled = updaterController.updater.canCheckForUpdates && !isTerminating
-        sub.addItem(checkUpdates)
-
-        sub.addItem(.separator())
-
-        let about = NSMenuItem(title: "About Shepot",
-                               action: #selector(showAboutClicked(_:)),
-                               keyEquivalent: "")
-        about.target = self
-        sub.addItem(about)
-
-        sub.addItem(.separator())
-
-        let diagnostics = NSMenuItem(title: "Copy Diagnostics",
-                                     action: #selector(copyDiagnosticsClicked(_:)),
-                                     keyEquivalent: "")
-        diagnostics.target = self
-        sub.addItem(diagnostics)
-
-        let saveDiagnostics = NSMenuItem(title: "Save Diagnostics…",
-                                         action: #selector(saveDiagnosticsClicked(_:)),
-                                         keyEquivalent: "")
-        saveDiagnostics.target = self
-        sub.addItem(saveDiagnostics)
-
-        let resetModel = NSMenuItem(title: isResettingSpeechModelCache ? "Resetting Speech Model Cache…" : "Reset Speech Model Cache…",
-                                    action: #selector(resetSpeechModelCacheClicked(_:)),
-                                    keyEquivalent: "")
-        resetModel.target = self
-        resetModel.isEnabled = !isRecording
-            && !isBusy
-            && !isTerminating
-            && startupTask == nil
-            && !isResettingSpeechModelCache
-            && !isSwitchingSpeechModel
-        resetModel.toolTip = "Delete the speech model cache and download a fresh verified copy."
-        sub.addItem(resetModel)
-
-        parent.submenu = sub
-        return parent
-    }
-
-    private var shouldShowSpeechModelProgressRow: Bool {
-        startupFailure == nil
-            && ((startupTask != nil && !isSpeechModelReady)
-                || isSwitchingSpeechModel
-                || isResettingSpeechModelCache)
-    }
-
-    private func buildSpeechModelProgressItem() -> NSMenuItem {
-        let item = NSMenuItem()
-        let view = NSView(frame: NSRect(x: 0, y: 0, width: 260, height: 24))
-        let progress = NSProgressIndicator(frame: NSRect(x: 14, y: 7, width: 232, height: 10))
-        progress.style = .bar
-        progress.controlSize = .small
-        progress.minValue = 0
-        progress.maxValue = 1
-        progress.usesThreadedAnimation = true
-        progress.toolTip = startupStatusTitle
-
-        if let speechModelStartupProgressFraction {
-            progress.isIndeterminate = false
-            progress.doubleValue = speechModelStartupProgressFraction
-        } else {
-            progress.isIndeterminate = true
-            progress.startAnimation(nil)
-        }
-
-        view.addSubview(progress)
-        item.view = view
-        return item
-    }
-
     private func menuStatusTitle() -> String {
         if isRecording {
             return "Recording..."
@@ -4838,171 +4526,7 @@ final class ShepotApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         return "Shepot is not ready"
     }
 
-    private func diagnosticsText() -> String {
-        let generated = ISO8601DateFormatter().string(from: Date())
-        let bundlePath = Bundle.main.bundlePath
-        let installKind: String
-        if bundlePath == "/Applications/Shepot.app" {
-            installKind = "Applications app"
-        } else if bundlePath == "/tmp/Shepot-dev.app" {
-            installKind = "signed dev app"
-        } else {
-            installKind = "other"
-        }
-
-        let devices = availableAudioInputDevices()
-        let savedInput = settings.inputDevice.trimmingCharacters(in: .whitespacesAndNewlines)
-        let selectedInput = audioInputDevice(matching: savedInput, in: devices)
-        let inputLabel: String
-        if savedInput.isEmpty || isDefaultAggregateAudioInputPreference(savedInput) {
-            inputLabel = "System default"
-        } else if let selectedInput {
-            inputLabel = "\(selectedInput.name) (available)"
-        } else {
-            inputLabel = "Saved device unavailable"
-        }
-
-        let startupText: String
-        if let failure = startupFailure {
-            startupText = "\(failure.statusTitle): \(failure.detail)"
-        } else if startupTask != nil || isRestartingAudioInput || isSwitchingSpeechModel {
-            startupText = startupStatusTitle
-        } else {
-            startupText = isCoreRuntimeReady ? "Runtime ready" : "Runtime not ready"
-        }
-
-        let permissionLines = Permission.allCases
-            .map { "\($0.rawValue): \(Permissions.isGranted($0) ? "granted" : "missing")" }
-        let availableInputLines = devices.isEmpty
-            ? ["Available inputs: none reported"]
-            : ["Available inputs (\(devices.count)):"] + devices.map { "  \($0.name)" }
-        let updater = updaterController.updater
-        let lastUpdateCheckText = updater.lastUpdateCheckDate
-            .map { ISO8601DateFormatter().string(from: $0) } ?? "never"
-        let memoryLines: [String]
-        if let memory = currentAppMemoryUsage() {
-            memoryLines = [
-                "Resident: \(formattedByteCount(memory.residentBytes))",
-                "Physical footprint: \(formattedByteCount(memory.physicalFootprintBytes))",
-            ]
-        } else {
-            memoryLines = []
-        }
-        let launchAtLoginText: String
-        switch SMAppService.mainApp.status {
-        case .enabled:
-            launchAtLoginText = "enabled"
-        case .requiresApproval:
-            launchAtLoginText = "requires approval"
-        case .notRegistered:
-            launchAtLoginText = "disabled"
-        case .notFound:
-            launchAtLoginText = "not found"
-        @unknown default:
-            launchAtLoginText = "unknown"
-        }
-
-        let speechModelProfile = settings.speechModelProfile
-        let languageSettingText = DICTATION_LANGUAGE_DISPLAY[settings.dictationLanguage]
-            ?? settings.dictationLanguage.rawValue
-
-        let logLines: [String]
-        do {
-            logLines = try recentDiagnosticLogLines()
-        } catch {
-            logLines = ["Unavailable: \(error.localizedDescription)"]
-        }
-
-        let snapshot = DiagnosticsReportSnapshot(
-            generated: generated,
-            appVersion: currentBundleVersion(),
-            appBuild: currentBundleBuild(),
-            macOS: ProcessInfo.processInfo.operatingSystemVersionString,
-            bundleID: Bundle.main.bundleIdentifier ?? "unknown",
-            bundlePath: privacySafeBundlePath(bundlePath),
-            installKind: installKind,
-            status: menuStatusTitle(),
-            startup: startupText,
-            speechModelReady: isSpeechModelReady,
-            coreRuntimeReady: isCoreRuntimeReady,
-            readyForDictation: isReady,
-            recordingActive: isRecording,
-            transcribing: isBusy,
-            memoryLines: memoryLines,
-            permissionLines: permissionLines,
-            settingLines: [
-                "Hotkey: \(hotkey.hotkey.name)",
-                "Trigger mode: \(TRIGGER_DISPLAY[settings.triggerMode] ?? settings.triggerMode.rawValue)",
-                "Speech model: \(speechModelProfile.displayName)",
-                "Language: \(languageSettingText)",
-                "Paste behavior: \(PASTE_SUFFIX_DISPLAY[settings.pasteSuffix] ?? settings.pasteSuffix.rawValue)",
-                "Remove filler words: \(settings.removeFillerWords)",
-                "Remove final period: \(settings.removeFinalPeriod)",
-                "Recent transcripts: \(RECENT_TRANSCRIPT_LIMIT_DISPLAY[settings.recentTranscriptLimit] ?? settings.recentTranscriptLimit.rawValue) (\(visibleHistory.count) visible, \(history.count) archived)",
-                "Text corrections: \(settings.transcriptCorrections.count) configured",
-                "Text correction sync: \(settings.transcriptCorrectionsSyncFile.isEmpty ? "off" : "configured")",
-                "Text insertion: \(TextInserter.defaultStrategyDescription)",
-                "Recording waveform: \(settings.showRecordingWaveform)",
-                "Mute while recording: \(settings.muteWhileRecording)",
-                "Feedback sounds: \(settings.playFeedbackSounds)",
-                "Show in Dock: \(settings.showInDock)",
-                "Launch at Login: \(launchAtLoginText)",
-            ],
-            updateLines: [
-                "Automatic update checks: \(updater.automaticallyChecksForUpdates)",
-                "Last update check: \(lastUpdateCheckText)",
-                "Update feed: \(updater.feedURL?.absoluteString ?? "none")",
-            ],
-            microphoneLines: ["Selected: \(inputLabel)"] + availableInputLines,
-            logPath: (Logger.shared.fileURL.path as NSString).abbreviatingWithTildeInPath,
-            recentLogLines: logLines
-        )
-        return diagnosticsReportText(from: snapshot)
-    }
-
-    @objc private func retryStartupClicked(_ sender: NSMenuItem) {
-        startStartup(reason: "manual retry")
-    }
-
     // MARK: - Setup checklist
-
-    private func maybeShowSetupChecklist(reason: String) {
-        guard !didOfferSetupChecklistThisLaunch else { return }
-        guard startupFailure != nil
-            || !missingPermissions().isEmpty else { return }
-        didOfferSetupChecklistThisLaunch = true
-        log("setup checklist shown (\(reason))")
-        showSetupChecklist()
-    }
-
-    @objc private func showSetupChecklistClicked(_ sender: NSMenuItem) {
-        showSetupChecklist()
-    }
-
-    private func showSetupChecklist() {
-        NSApp.setActivationPolicy(.regular)
-        showAppForModal()
-        if let window = setupChecklistWindow {
-            updateSetupChecklist()
-            window.makeKeyAndOrderFront(nil)
-            startSetupChecklistRefreshTimer()
-            return
-        }
-
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 520, height: 480),
-                              styleMask: [.titled, .closable],
-                              backing: .buffered,
-                              defer: false)
-        window.title = "Set Up Shepot"
-        window.isReleasedWhenClosed = false
-        window.delegate = self
-        setupChecklistWindow = window
-
-        updateSetupChecklist()
-        window.center()
-        window.makeKeyAndOrderFront(nil)
-        startSetupChecklistRefreshTimer()
-    }
 
     func windowWillClose(_ notification: Notification) {
         guard let window = notification.object as? NSWindow,
@@ -5011,27 +4535,9 @@ final class ShepotApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         refreshActivationPolicy()
     }
 
-    private func startSetupChecklistRefreshTimer() {
-        guard setupChecklistRefreshTimer == nil else { return }
-        setupChecklistRefreshTimer = Timer.scheduledTimer(timeInterval: 1,
-                                                          target: self,
-                                                          selector: #selector(setupChecklistTimerFired(_:)),
-                                                          userInfo: nil,
-                                                          repeats: true)
-        setupChecklistRefreshTimer?.tolerance = 0.25
-    }
-
     private func stopSetupChecklistRefreshTimer() {
         setupChecklistRefreshTimer?.invalidate()
         setupChecklistRefreshTimer = nil
-    }
-
-    @objc private func setupChecklistTimerFired(_ timer: Timer) {
-        guard setupChecklistWindow?.isVisible == true else {
-            stopSetupChecklistRefreshTimer()
-            return
-        }
-        updateSetupChecklist()
     }
 
     private func updateSetupChecklist() {
@@ -5287,28 +4793,6 @@ final class ShepotApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     // MARK: - Permission row
 
-    private func buildPermissionItem(_ p: Permission) -> NSMenuItem {
-        let clicks = permClickCount[p] ?? 0
-        let title: String
-        if clicks >= 1 {
-            title = "⚠ Open \(p.rawValue) settings…"
-        } else {
-            title = "⚠ Grant \(p.rawValue) permission…"
-        }
-        let item = NSMenuItem(title: title,
-                              action: #selector(grantPermissionClicked(_:)),
-                              keyEquivalent: "")
-        item.target = self
-        item.representedObject = p.rawValue
-        return item
-    }
-
-    @objc private func grantPermissionClicked(_ sender: NSMenuItem) {
-        guard let raw = sender.representedObject as? String,
-              let p = Permission(rawValue: raw) else { return }
-        requestPermissionFromMenu(p)
-    }
-
     private func requestPermissionFromMenu(_ p: Permission) {
         if Permissions.isGranted(p) {
             permClickCount[p] = nil
@@ -5332,304 +4816,6 @@ final class ShepotApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     // MARK: - Settings submenu
-
-    private func buildSettingsItem() -> NSMenuItem {
-        let parent = NSMenuItem(title: "Settings", action: nil, keyEquivalent: "")
-        let sub = NSMenu()
-        sub.autoenablesItems = false
-
-        sub.addItem(buildDictationSettingsItem())
-        sub.addItem(buildTextSettingsItem())
-        sub.addItem(buildBehaviorSettingsItem())
-
-        parent.submenu = sub
-        return parent
-    }
-
-    private func buildDictationSettingsItem() -> NSMenuItem {
-        let parent = NSMenuItem(title: "Dictation", action: nil, keyEquivalent: "")
-        let sub = NSMenu()
-        sub.autoenablesItems = false
-
-        sub.addItem(buildHotkeySettingsItem())
-        sub.addItem(buildTriggerSettingsItem())
-        sub.addItem(buildDictationLanguageSettingsItem())
-        sub.addItem(buildInputDeviceItem())
-
-        parent.submenu = sub
-        return parent
-    }
-
-    private func buildTextSettingsItem() -> NSMenuItem {
-        let parent = NSMenuItem(title: "Text", action: nil, keyEquivalent: "")
-        let sub = NSMenu()
-        sub.autoenablesItems = false
-
-        sub.addItem(buildPasteSuffixSettingsItem())
-        sub.addItem(buildRecentTranscriptLimitSettingsItem())
-        sub.addItem(buildCorrectionsItem())
-
-        let filler = NSMenuItem(title: "Remove filler words (um, uh, ah, er, hmm)",
-                                action: #selector(toggleRemoveFillerWords(_:)),
-                                keyEquivalent: "")
-        filler.target = self
-        filler.state = settings.removeFillerWords ? .on : .off
-        sub.addItem(filler)
-
-        parent.submenu = sub
-        return parent
-    }
-
-    private func buildBehaviorSettingsItem() -> NSMenuItem {
-        let parent = NSMenuItem(title: "Behavior", action: nil, keyEquivalent: "")
-        let sub = NSMenu()
-        sub.autoenablesItems = false
-
-        let waveform = NSMenuItem(title: "Show recording waveform",
-                                  action: #selector(toggleRecordingWaveform(_:)),
-                                  keyEquivalent: "")
-        waveform.target = self
-        waveform.state = settings.showRecordingWaveform ? .on : .off
-        sub.addItem(waveform)
-
-        let mute = NSMenuItem(title: "Mute system audio while recording",
-                              action: #selector(toggleMute(_:)),
-                              keyEquivalent: "")
-        mute.target = self
-        mute.state = settings.muteWhileRecording ? .on : .off
-        sub.addItem(mute)
-
-        let sounds = NSMenuItem(title: "Play feedback sounds",
-                                action: #selector(toggleFeedbackSounds(_:)),
-                                keyEquivalent: "")
-        sounds.target = self
-        sounds.state = settings.playFeedbackSounds ? .on : .off
-        sub.addItem(sounds)
-
-        let automaticUpdates = NSMenuItem(title: "Automatically check for updates",
-                                          action: #selector(toggleCheckForUpdates(_:)),
-                                          keyEquivalent: "")
-        automaticUpdates.target = self
-        automaticUpdates.state = updaterController.updater.automaticallyChecksForUpdates ? .on : .off
-        automaticUpdates.toolTip = "Periodically checks for a newer signed release and asks before installing."
-        sub.addItem(automaticUpdates)
-
-        let launchAtLogin = NSMenuItem(title: "Launch at Login",
-                                       action: #selector(toggleLaunchAtLogin(_:)),
-                                       keyEquivalent: "")
-        launchAtLogin.target = self
-        switch SMAppService.mainApp.status {
-        case .enabled:
-            launchAtLogin.state = .on
-        case .requiresApproval:
-            launchAtLogin.state = .mixed
-            launchAtLogin.toolTip = "Approve Shepot in System Settings → General → Login Items."
-        default:
-            launchAtLogin.state = .off
-        }
-        sub.addItem(launchAtLogin)
-
-        let dock = NSMenuItem(title: "Show Shepot in Dock",
-                              action: #selector(toggleDock(_:)),
-                              keyEquivalent: "")
-        dock.target = self
-        dock.state = settings.showInDock ? .on : .off
-        sub.addItem(dock)
-
-        parent.submenu = sub
-        return parent
-    }
-
-    private func buildHotkeySettingsItem() -> NSMenuItem {
-        let hkParent = NSMenuItem(title: "Hotkey", action: nil, keyEquivalent: "")
-        let hkSub = NSMenu()
-        hkSub.autoenablesItems = false
-        let current = hotkey.hotkey
-
-        if !HOTKEY_CHOICES.contains(current) {
-            let currentItem = NSMenuItem(title: current.name,
-                                         action: nil,
-                                         keyEquivalent: "")
-            currentItem.state = .on
-            currentItem.toolTip = "Recorded custom hotkey"
-            hkSub.addItem(currentItem)
-            hkSub.addItem(.separator())
-        }
-
-        for choice in HOTKEY_CHOICES {
-            let item = NSMenuItem(title: choice.name,
-                                  action: #selector(selectHotkey(_:)),
-                                  keyEquivalent: "")
-            item.target = self
-            item.state = (choice == current) ? .on : .off
-            item.representedObject = Int(choice.keycode)
-            hkSub.addItem(item)
-        }
-
-        hkSub.addItem(.separator())
-
-        let record = NSMenuItem(title: "Record Hotkey…",
-                                action: #selector(recordHotkeyClicked(_:)),
-                                keyEquivalent: "")
-        record.target = self
-        record.isEnabled = !isRecording && !isBusy && !isTerminating
-        hkSub.addItem(record)
-
-        let reset = NSMenuItem(title: "Reset Hotkey to Default",
-                               action: #selector(resetHotkeyClicked(_:)),
-                               keyEquivalent: "")
-        reset.target = self
-        reset.isEnabled = current != hotkeyChoice(forKeycode: DEFAULT_HOTKEY_KEYCODE)
-            && !isRecording
-            && !isBusy
-            && !isTerminating
-        reset.toolTip = "Use Right Command for dictation."
-        hkSub.addItem(reset)
-
-        hkParent.submenu = hkSub
-        return hkParent
-    }
-
-    private func buildTriggerSettingsItem() -> NSMenuItem {
-        let tmParent = NSMenuItem(title: "Trigger", action: nil, keyEquivalent: "")
-        let tmSub = NSMenu()
-        tmSub.autoenablesItems = false
-        for mode in [TriggerMode.hold, .toggle] {
-            let item = NSMenuItem(title: TRIGGER_DISPLAY[mode] ?? mode.rawValue,
-                                  action: #selector(selectTriggerMode(_:)),
-                                  keyEquivalent: "")
-            item.target = self
-            item.state = (mode == settings.triggerMode) ? .on : .off
-            item.representedObject = mode.rawValue
-            tmSub.addItem(item)
-        }
-        tmParent.submenu = tmSub
-        return tmParent
-    }
-
-    private func buildDictationLanguageSettingsItem() -> NSMenuItem {
-        let langParent = NSMenuItem(title: "Language Hint", action: nil, keyEquivalent: "")
-        let langSub = NSMenu()
-        langSub.autoenablesItems = false
-        for lang in DictationLanguage.allCases {
-            let item = NSMenuItem(title: DICTATION_LANGUAGE_DISPLAY[lang] ?? lang.rawValue,
-                                  action: #selector(selectDictationLanguage(_:)),
-                                  keyEquivalent: "")
-            item.target = self
-            item.state = (lang == settings.dictationLanguage) ? .on : .off
-            item.representedObject = lang.rawValue
-            langSub.addItem(item)
-            // Auto-detect is the right default for almost everyone; only
-            // pin a specific language if you see wrong-script bleed-through
-            // (e.g. Cyrillic letters in Polish output).
-            if lang == .auto {
-                langSub.addItem(.separator())
-            }
-        }
-        langParent.submenu = langSub
-        return langParent
-    }
-
-    private func buildPasteSuffixSettingsItem() -> NSMenuItem {
-        let pasteParent = NSMenuItem(title: "After Pasting", action: nil, keyEquivalent: "")
-        let pasteSub = NSMenu()
-        pasteSub.autoenablesItems = false
-        for suffix in [PasteSuffix.appendSpace, .none, .appendNewline] {
-            let item = NSMenuItem(title: PASTE_SUFFIX_DISPLAY[suffix] ?? suffix.rawValue,
-                                  action: #selector(selectPasteSuffix(_:)),
-                                  keyEquivalent: "")
-            item.target = self
-            item.state = (suffix == settings.pasteSuffix) ? .on : .off
-            item.representedObject = suffix.rawValue
-            pasteSub.addItem(item)
-        }
-        pasteParent.submenu = pasteSub
-        return pasteParent
-    }
-
-    private func buildRecentTranscriptLimitSettingsItem() -> NSMenuItem {
-        let recentParent = NSMenuItem(title: "Recent Transcripts", action: nil, keyEquivalent: "")
-        let recentSub = NSMenu()
-        recentSub.autoenablesItems = false
-        for limit in RecentTranscriptLimit.allCases {
-            let item = NSMenuItem(title: RECENT_TRANSCRIPT_LIMIT_DISPLAY[limit] ?? limit.rawValue,
-                                  action: #selector(selectRecentTranscriptLimit(_:)),
-                                  keyEquivalent: "")
-            item.target = self
-            item.state = (limit == settings.recentTranscriptLimit) ? .on : .off
-            item.representedObject = limit.rawValue
-            recentSub.addItem(item)
-        }
-        recentParent.submenu = recentSub
-        return recentParent
-    }
-
-    private func buildInputDeviceItem() -> NSMenuItem {
-        let devices = availableAudioInputDevices()
-        let rawSavedPreference = settings.inputDevice.trimmingCharacters(in: .whitespacesAndNewlines)
-        let savedPreference = isDefaultAggregateAudioInputPreference(rawSavedPreference) ? "" : rawSavedPreference
-        let selectedDevice = audioInputDevice(matching: savedPreference, in: devices)
-        let canSwitch = !isRecording && !isBusy && !isTerminating
-        let parent = NSMenuItem(title: "Microphone", action: nil, keyEquivalent: "")
-        if !savedPreference.isEmpty && selectedDevice == nil {
-            parent.toolTip = savedPreference
-        }
-
-        let sub = NSMenu()
-        sub.autoenablesItems = false
-
-        let system = NSMenuItem(title: "System default",
-                                action: #selector(selectInputDevice(_:)),
-                                keyEquivalent: "")
-        system.target = self
-        system.representedObject = ""
-        system.state = (savedPreference.isEmpty || selectedDevice == nil) ? .on : .off
-        system.isEnabled = canSwitch
-        sub.addItem(system)
-
-        if !savedPreference.isEmpty && selectedDevice == nil {
-            let unavailable = NSMenuItem(title: "Unavailable: \(savedPreference)",
-                                         action: nil,
-                                         keyEquivalent: "")
-            unavailable.isEnabled = false
-            sub.addItem(unavailable)
-        }
-
-        if !devices.isEmpty {
-            sub.addItem(.separator())
-        }
-
-        for device in devices {
-            let item = NSMenuItem(title: device.name,
-                                  action: #selector(selectInputDevice(_:)),
-                                  keyEquivalent: "")
-            item.target = self
-            item.representedObject = device.uid
-            item.toolTip = device.uid
-            item.state = (selectedDevice?.uid == device.uid) ? .on : .off
-            item.isEnabled = canSwitch
-            sub.addItem(item)
-        }
-
-        parent.submenu = sub
-        return parent
-    }
-
-    @objc private func selectInputDevice(_ sender: NSMenuItem) {
-        guard !isRecording, !isBusy, !isTerminating,
-              let preference = sender.representedObject as? String else { return }
-
-        settings.inputDevice = preference
-        let label = preference.isEmpty
-            ? "system default"
-            : (audioInputDevice(matching: preference)?.name ?? preference)
-        log("input device selected: \(label)")
-        restartAudioForInputDeviceChange()
-    }
-
-    private func restartAudioForInputDeviceChange() {
-        restartAudioInput(reason: "input device change")
-    }
 
     private func suppressAudioConfigurationChangesFromAppEngineUpdate() {
         let suppressedUntil = Date().timeIntervalSinceReferenceDate
@@ -5802,286 +4988,6 @@ final class ShepotApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
     }
 
-    private func buildCorrectionsItem() -> NSMenuItem {
-        let corrections = settings.transcriptCorrections
-        let title = corrections.isEmpty ? "Text Corrections" : "Text Corrections (\(corrections.count))"
-        let parent = NSMenuItem(title: title, action: nil, keyEquivalent: "")
-        let sub = NSMenu()
-        sub.autoenablesItems = false
-
-        let add = NSMenuItem(title: "Add Correction…",
-                             action: #selector(addCorrectionClicked(_:)),
-                             keyEquivalent: "")
-        add.target = self
-        sub.addItem(add)
-
-        let addFromLast = NSMenuItem(title: "Add Correction from Last Transcript…",
-                                     action: #selector(addCorrectionFromLastTranscriptClicked(_:)),
-                                     keyEquivalent: "")
-        addFromLast.target = self
-        addFromLast.isEnabled = visibleHistory.first != nil
-        if let newest = visibleHistory.first {
-            addFromLast.toolTip = previewLine(for: newest.text)
-        }
-        sub.addItem(addFromLast)
-
-        sub.addItem(.separator())
-
-        let importItem = NSMenuItem(title: "Import Corrections…",
-                                    action: #selector(importCorrectionsClicked(_:)),
-                                    keyEquivalent: "")
-        importItem.target = self
-        sub.addItem(importItem)
-
-        let exportItem = NSMenuItem(title: "Export Corrections…",
-                                    action: #selector(exportCorrectionsClicked(_:)),
-                                    keyEquivalent: "")
-        exportItem.target = self
-        exportItem.isEnabled = !corrections.isEmpty
-        sub.addItem(exportItem)
-
-        let shareItem = NSMenuItem(title: "Share Corrections…",
-                                   action: #selector(shareCorrectionsClicked(_:)),
-                                   keyEquivalent: "")
-        shareItem.target = self
-        shareItem.isEnabled = !corrections.isEmpty
-        sub.addItem(shareItem)
-
-        sub.addItem(.separator())
-
-        if let syncURL = correctionSyncFileURL() {
-            let syncLabel = NSMenuItem(title: "Syncing: \(syncURL.lastPathComponent)",
-                                       action: nil,
-                                       keyEquivalent: "")
-            syncLabel.isEnabled = false
-            syncLabel.toolTip = syncURL.path
-            sub.addItem(syncLabel)
-
-            let syncNow = NSMenuItem(title: "Sync Now",
-                                     action: #selector(syncCorrectionsNowClicked(_:)),
-                                     keyEquivalent: "")
-            syncNow.target = self
-            sub.addItem(syncNow)
-
-            let stopSync = NSMenuItem(title: "Stop Syncing…",
-                                      action: #selector(stopSyncingCorrectionsClicked(_:)),
-                                      keyEquivalent: "")
-            stopSync.target = self
-            sub.addItem(stopSync)
-        } else {
-            let startSync = NSMenuItem(title: "Set Up Sync…",
-                                       action: #selector(setUpCorrectionsSyncClicked(_:)),
-                                       keyEquivalent: "")
-            startSync.target = self
-            sub.addItem(startSync)
-        }
-
-        sub.addItem(.separator())
-
-        if corrections.isEmpty {
-            let empty = NSMenuItem(title: "No corrections", action: nil, keyEquivalent: "")
-            empty.isEnabled = false
-            sub.addItem(empty)
-            parent.submenu = sub
-            return parent
-        }
-
-        for (index, correction) in corrections.enumerated() {
-            let item = NSMenuItem(title: correctionMenuTitle(correction),
-                                  action: nil,
-                                  keyEquivalent: "")
-            let itemSub = NSMenu()
-            itemSub.autoenablesItems = false
-
-            let edit = NSMenuItem(title: "Edit…",
-                                  action: #selector(editCorrectionClicked(_:)),
-                                  keyEquivalent: "")
-            edit.target = self
-            edit.representedObject = index
-            itemSub.addItem(edit)
-
-            let delete = NSMenuItem(title: "Delete",
-                                    action: #selector(deleteCorrectionClicked(_:)),
-                                    keyEquivalent: "")
-            delete.target = self
-            delete.representedObject = index
-            itemSub.addItem(delete)
-
-            item.submenu = itemSub
-            sub.addItem(item)
-        }
-
-        sub.addItem(.separator())
-
-        let removeAll = NSMenuItem(title: "Remove All Corrections…",
-                                   action: #selector(removeAllCorrectionsClicked(_:)),
-                                   keyEquivalent: "")
-        removeAll.target = self
-        sub.addItem(removeAll)
-
-        parent.submenu = sub
-        return parent
-    }
-
-    private func correctionMenuTitle(_ correction: TranscriptCorrection) -> String {
-        "\(clippedCorrectionText(correction.source)) → \(clippedCorrectionText(correction.replacement))"
-    }
-
-    private func clippedCorrectionText(_ text: String) -> String {
-        let flat = text.replacingOccurrences(of: "\n", with: " ")
-        return flat.count > 32 ? String(flat.prefix(32)) + "…" : flat
-    }
-
-    @objc private func addCorrectionClicked(_ sender: NSMenuItem) {
-        guard let correction = showCorrectionEditor(existing: nil) else { return }
-        saveCorrection(correction)
-    }
-
-    @objc private func addCorrectionFromLastTranscriptClicked(_ sender: NSMenuItem) {
-        guard let newest = visibleHistory.first else { return }
-        let prefill = correctionSourcePrefill(from: newest.text)
-        guard !prefill.isEmpty else { return }
-        guard let correction = showCorrectionEditor(existing: nil, prefillSource: prefill) else { return }
-        saveCorrection(correction)
-    }
-
-    @objc private func editCorrectionClicked(_ sender: NSMenuItem) {
-        guard let index = sender.representedObject as? Int else { return }
-        let corrections = settings.transcriptCorrections
-        guard corrections.indices.contains(index) else { return }
-        guard let correction = showCorrectionEditor(existing: corrections[index]) else { return }
-        saveCorrection(correction, replacing: index)
-    }
-
-    @objc private func deleteCorrectionClicked(_ sender: NSMenuItem) {
-        guard let index = sender.representedObject as? Int else { return }
-        var corrections = settings.transcriptCorrections
-        guard corrections.indices.contains(index) else { return }
-        corrections.remove(at: index)
-        updateTranscriptCorrections(corrections)
-    }
-
-    @objc private func removeAllCorrectionsClicked(_ sender: NSMenuItem) {
-        guard !settings.transcriptCorrections.isEmpty else { return }
-        showAppForModal()
-        let alert = NSAlert()
-        alert.alertStyle = .warning
-        alert.messageText = "Remove All Text Corrections?"
-        alert.informativeText = "This removes every saved text correction from this Mac."
-        alert.addButton(withTitle: "Remove All")
-        alert.addButton(withTitle: "Cancel")
-        guard alert.runModal() == .alertFirstButtonReturn else { return }
-        updateTranscriptCorrections([])
-    }
-
-    @objc private func importCorrectionsClicked(_ sender: NSMenuItem) {
-        showAppForModal()
-        let panel = NSOpenPanel()
-        panel.title = "Import Text Corrections"
-        panel.message = "Choose a Shepot corrections file to import."
-        panel.prompt = "Import"
-        panel.allowedContentTypes = [TranscriptCorrectionsTransfer.contentType]
-        panel.allowsMultipleSelection = false
-        panel.canChooseDirectories = false
-        panel.canChooseFiles = true
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        _ = importCorrectionsFromUserSelectedFile(url)
-    }
-
-    @objc private func exportCorrectionsClicked(_ sender: NSMenuItem) {
-        showAppForModal()
-        let panel = NSSavePanel()
-        panel.title = "Export Text Corrections"
-        panel.message = "Save a file you can AirDrop, store in iCloud Drive, or import on another Mac."
-        panel.prompt = "Export"
-        panel.nameFieldStringValue = CORRECTIONS_FILE_NAME
-        panel.allowedContentTypes = [TranscriptCorrectionsTransfer.contentType]
-        panel.canCreateDirectories = true
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-
-        do {
-            try TranscriptCorrectionsTransfer.write(settings.transcriptCorrections, to: url)
-            log("correction export wrote \(settings.transcriptCorrections.count) corrections")
-        } catch {
-            showCorrectionTransferError(title: "Export Failed", error: error)
-        }
-    }
-
-    @objc private func shareCorrectionsClicked(_ sender: NSMenuItem) {
-        showAppForModal()
-        do {
-            cleanupPendingSharedCorrections(reason: "new share")
-
-            let folder = FileManager.default.temporaryDirectory
-                .appendingPathComponent("Shepot-\(UUID().uuidString)", isDirectory: true)
-            let url = folder.appendingPathComponent(CORRECTIONS_FILE_NAME)
-            try TranscriptCorrectionsTransfer.write(settings.transcriptCorrections, to: url)
-            pendingSharedCorrectionsURL = url
-
-            let picker = NSSharingServicePicker(items: [url])
-            let cleanupDelegate = CorrectionShareCleanupDelegate { [weak self] reason in
-                self?.cleanupPendingSharedCorrections(reason: reason)
-            }
-            picker.delegate = cleanupDelegate
-            correctionSharePicker = picker
-            correctionShareCleanupDelegate = cleanupDelegate
-            if let button = statusItem.button {
-                picker.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
-            } else {
-                cleanupPendingSharedCorrections(reason: "missing status button")
-            }
-            log("correction share prepared \(settings.transcriptCorrections.count) corrections")
-        } catch {
-            showCorrectionTransferError(title: "Share Failed", error: error)
-        }
-    }
-
-    @objc private func setUpCorrectionsSyncClicked(_ sender: NSMenuItem) {
-        showAppForModal()
-        let alert = NSAlert()
-        alert.messageText = "Set Up Text Correction Sync"
-        alert.informativeText = """
-            Shepot can keep corrections in one local file. Put that file in iCloud Drive, Dropbox, Syncthing, or another synced folder to keep multiple Macs aligned without a Shepot account.
-
-            Shepot only reads and writes the file you choose.
-            """
-        alert.addButton(withTitle: "Create Sync File")
-        alert.addButton(withTitle: "Use Existing File")
-        alert.addButton(withTitle: "Cancel")
-
-        switch alert.runModal() {
-        case .alertFirstButtonReturn:
-            createCorrectionsSyncFile()
-        case .alertSecondButtonReturn:
-            useExistingCorrectionsSyncFile()
-        default:
-            return
-        }
-    }
-
-    @objc private func syncCorrectionsNowClicked(_ sender: NSMenuItem) {
-        guard correctionSyncFileURL() != nil else { return }
-        scheduleCorrectionSyncScan(force: true, presentErrors: true)
-    }
-
-    @objc private func stopSyncingCorrectionsClicked(_ sender: NSMenuItem) {
-        showAppForModal()
-        let alert = NSAlert()
-        alert.alertStyle = .warning
-        alert.messageText = "Stop Syncing Text Corrections?"
-        alert.informativeText = "Shepot will keep the corrections already on this Mac. The sync file will not be deleted."
-        alert.addButton(withTitle: "Stop Syncing")
-        alert.addButton(withTitle: "Cancel")
-        guard alert.runModal() == .alertFirstButtonReturn else { return }
-
-        settings.transcriptCorrectionsSyncFile = ""
-        correctionSyncTimer?.invalidate()
-        correctionSyncTimer = nil
-        correctionSyncFileFingerprint = nil
-        correctionSyncBaselineCorrections = []
-        rebuildMenu()
-    }
-
     private func showAppForModal() {
         NSApp.unhide(nil)
         NSApp.activate(ignoringOtherApps: true)
@@ -6118,67 +5024,6 @@ final class ShepotApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         } catch {
             showCorrectionTransferError(title: "Import Failed", error: error)
             return false
-        }
-    }
-
-    private func createCorrectionsSyncFile() {
-        showAppForModal()
-        let panel = NSSavePanel()
-        panel.title = "Create Text Correction Sync File"
-        panel.message = "Choose where Shepot should keep the sync file. A folder synced by iCloud Drive or another provider works best."
-        panel.prompt = "Create"
-        panel.nameFieldStringValue = CORRECTIONS_FILE_NAME
-        panel.allowedContentTypes = [TranscriptCorrectionsTransfer.contentType]
-        panel.canCreateDirectories = true
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-
-        do {
-            try TranscriptCorrectionsTransfer.write(settings.transcriptCorrections, to: url)
-            settings.transcriptCorrectionsSyncFile = url.path
-            startCorrectionSyncIfConfigured()
-            log("correction sync created file with \(settings.transcriptCorrections.count) corrections")
-        } catch {
-            showCorrectionTransferError(title: "Sync Setup Failed", error: error)
-        }
-    }
-
-    private func useExistingCorrectionsSyncFile() {
-        showAppForModal()
-        let panel = NSOpenPanel()
-        panel.title = "Choose Text Correction Sync File"
-        panel.message = "Choose an existing Shepot corrections file."
-        panel.prompt = "Use File"
-        panel.allowedContentTypes = [TranscriptCorrectionsTransfer.contentType]
-        panel.allowsMultipleSelection = false
-        panel.canChooseDirectories = false
-        panel.canChooseFiles = true
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-
-        do {
-            let imported = try TranscriptCorrectionsTransfer.readCounted(from: url)
-            guard let choice = chooseCorrectionImportMode(imported: imported.corrections,
-                                                          originalCount: imported.originalCount,
-                                                          sourceName: url.lastPathComponent,
-                                                          allowsEmptyReplace: true) else {
-                return
-            }
-            let next = corrections(afterApplying: imported.corrections, mode: choice)
-            settings.transcriptCorrectionsSyncFile = url.path
-            updateTranscriptCorrections(next, writeToSync: false)
-            if choice == .merge {
-                guard writeCorrectionsToSyncFile(presentErrors: true) else {
-                    settings.transcriptCorrectionsSyncFile = ""
-                    rebuildMenu()
-                    return
-                }
-            } else {
-                correctionSyncFileFingerprint = correctionSyncFingerprint(for: url)
-                correctionSyncBaselineCorrections = normalizedTranscriptCorrections(next)
-            }
-            startCorrectionSyncIfConfigured()
-            log("correction sync linked file with \(imported.corrections.count) corrections")
-        } catch {
-            showCorrectionTransferError(title: "Sync Setup Failed", error: error)
         }
     }
 
@@ -6587,341 +5432,7 @@ final class ShepotApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         alert.runModal()
     }
 
-    private func showCorrectionEditor(existing: TranscriptCorrection?,
-                                      prefillSource: String = "") -> TranscriptCorrection? {
-        showAppForModal()
-        let alert = NSAlert()
-        alert.messageText = existing == nil ? "Add Text Correction" : "Edit Text Correction"
-        alert.informativeText = "Add the incorrect text Shepot typed, then the text it should paste instead."
-        alert.addButton(withTitle: "Save")
-        alert.addButton(withTitle: "Cancel")
-
-        let viewWidth: CGFloat = 520
-        let labelHeight: CGFloat = 18
-        let fieldHeight: CGFloat = 76
-        let viewHeight: CGFloat = (labelHeight * 2) + (fieldHeight * 2) + 24
-        let accessory = NSView(frame: NSRect(x: 0, y: 0, width: viewWidth, height: viewHeight))
-
-        let sourceLabel = NSTextField(labelWithString: "Typed")
-        sourceLabel.font = .systemFont(ofSize: 12, weight: .medium)
-        sourceLabel.frame = NSRect(x: 0, y: viewHeight - labelHeight, width: viewWidth, height: labelHeight)
-
-        let sourceEditor = correctionTextEditor(
-            frame: NSRect(x: 0, y: viewHeight - labelHeight - fieldHeight, width: viewWidth, height: fieldHeight),
-            text: existing?.source ?? prefillSource.trimmingCharacters(in: .whitespacesAndNewlines)
-        )
-
-        let replacementLabel = NSTextField(labelWithString: "Paste")
-        replacementLabel.font = .systemFont(ofSize: 12, weight: .medium)
-        replacementLabel.frame = NSRect(x: 0, y: fieldHeight + 6, width: viewWidth, height: labelHeight)
-
-        let replacementEditor = correctionTextEditor(
-            frame: NSRect(x: 0, y: 0, width: viewWidth, height: fieldHeight),
-            text: existing?.replacement ?? ""
-        )
-
-        accessory.addSubview(sourceLabel)
-        accessory.addSubview(sourceEditor.scrollView)
-        accessory.addSubview(replacementLabel)
-        accessory.addSubview(replacementEditor.scrollView)
-        alert.accessoryView = accessory
-        alert.window.initialFirstResponder = sourceEditor.textView
-
-        guard alert.runModal() == .alertFirstButtonReturn else { return nil }
-
-        let source = sourceEditor.textView.string.trimmingCharacters(in: .whitespacesAndNewlines)
-        let replacement = replacementEditor.textView.string.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !source.isEmpty, !replacement.isEmpty else {
-            showCorrectionValidationError()
-            return nil
-        }
-
-        return TranscriptCorrection(source: source, replacement: replacement)
-    }
-
-    private func correctionTextEditor(frame: NSRect, text: String) -> (scrollView: NSScrollView, textView: NSTextView) {
-        let scroll = NSScrollView(frame: frame)
-        scroll.borderType = .bezelBorder
-        scroll.hasVerticalScroller = true
-        scroll.autohidesScrollers = true
-
-        let textView = NSTextView(frame: NSRect(x: 0, y: 0, width: frame.width, height: frame.height))
-        textView.font = .systemFont(ofSize: 13)
-        textView.string = text
-        textView.isRichText = false
-        textView.importsGraphics = false
-        textView.allowsUndo = true
-        textView.textContainerInset = NSSize(width: 6, height: 5)
-        textView.minSize = NSSize(width: 0, height: frame.height)
-        textView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude,
-                                  height: CGFloat.greatestFiniteMagnitude)
-        textView.isVerticallyResizable = true
-        textView.isHorizontallyResizable = false
-        textView.textContainer?.widthTracksTextView = true
-        textView.textContainer?.containerSize = NSSize(width: frame.width,
-                                                       height: CGFloat.greatestFiniteMagnitude)
-        scroll.documentView = textView
-        return (scroll, textView)
-    }
-
-    private func showCorrectionValidationError() {
-        showAppForModal()
-        let alert = NSAlert()
-        alert.alertStyle = .warning
-        alert.messageText = "Correction Not Saved"
-        alert.informativeText = "Both fields need text."
-        alert.addButton(withTitle: "OK")
-        alert.runModal()
-    }
-
-    private func saveCorrection(_ correction: TranscriptCorrection, replacing index: Int? = nil) {
-        var corrections = settings.transcriptCorrections
-        let key = normalizedTranscriptCorrectionSource(correction.source)
-
-        if let index, corrections.indices.contains(index) {
-            corrections[index] = correction
-            var keepIndex = index
-            for i in corrections.indices.reversed() {
-                guard i != keepIndex, normalizedTranscriptCorrectionSource(corrections[i].source) == key else { continue }
-                corrections.remove(at: i)
-                if i < keepIndex { keepIndex -= 1 }
-            }
-        } else if let duplicate = corrections.firstIndex(where: { normalizedTranscriptCorrectionSource($0.source) == key }) {
-            corrections[duplicate] = correction
-        } else {
-            corrections.append(correction)
-        }
-
-        updateTranscriptCorrections(corrections)
-    }
-
-    @objc private func selectHotkey(_ sender: NSMenuItem) {
-        guard let kc = sender.representedObject as? Int else { return }
-        _ = applyHotkeyChoice(hotkeyChoice(forKeycode: CGKeyCode(kc)))
-    }
-
-    @objc private func recordHotkeyClicked(_ sender: NSMenuItem) {
-        showHotkeyRecorder()
-    }
-
-    @objc private func resetHotkeyClicked(_ sender: NSMenuItem) {
-        if applyHotkeyChoice(hotkeyChoice(forKeycode: DEFAULT_HOTKEY_KEYCODE)) {
-            log("HotkeyListener: reset hotkey to default")
-        }
-    }
-
-    private func applyHotkeyChoice(_ choice: HotkeyChoice) -> Bool {
-        let previous = hotkey.hotkey
-
-        guard let recordable = recordableHotkeyChoice(forKeycode: choice.keycode,
-                                                      modifiers: choice.requiredModifiers) else {
-            if case .rejected(let message) = hotkeyPreferenceUpdateResult(
-                requested: choice,
-                previous: previous,
-                persisted: previous
-            ) {
-                showHotkeyRecordError(message)
-            }
-            return false
-        }
-
-        settings.setConfiguredHotkey(recordable)
-        hotkey.setHotkey(recordable)
-        hotkeyTestSucceeded = false
-
-        switch hotkeyPreferenceUpdateResult(
-            requested: recordable,
-            previous: previous,
-            persisted: settings.configuredHotkey
-        ) {
-        case .saved:
-            rebuildMenu()
-            updateSetupChecklist()
-            return true
-        case .rejected(let message):
-            showHotkeyRecordError(message)
-            return false
-        case .rolledBack(let previous, let message):
-            settings.setConfiguredHotkey(previous)
-            hotkey.setHotkey(previous)
-            showHotkeyRecordError(message)
-            rebuildMenu()
-            return false
-        }
-    }
-
-    private func showHotkeyRecorder() {
-        guard !isRecording, !isBusy, !isTerminating else { return }
-        if let hotkeyRecorder {
-            hotkeyRecorder.present()
-            return
-        }
-        showAppForModal()
-
-        let shouldRestoreHotkeyTap = isReady
-        if shouldRestoreHotkeyTap {
-            hotkey.stop()
-        }
-
-        let recorder = HotkeyRecorderController(language: settings.interfaceLanguage) { [weak self] selected in
-            guard let self else { return }
-            self.hotkeyRecorder = nil
-            let restartSucceeded: Bool
-            if shouldRestoreHotkeyTap && !self.isTerminating {
-                restartSucceeded = self.hotkey.start()
-            } else {
-                restartSucceeded = false
-            }
-            switch hotkeyRecorderRestartAction(
-                shouldRestoreHotkeyTap: shouldRestoreHotkeyTap,
-                isTerminating: self.isTerminating,
-                restartSucceeded: restartSucceeded
-            ) {
-            case .none, .restoredListener:
-                break
-            case .recordFailure:
-                self.recordStartupFailure(
-                    stage: .hotkeyListener,
-                    error: NSError(
-                        domain: "Shepot",
-                        code: -5,
-                        userInfo: [
-                            NSLocalizedDescriptionKey: "The hotkey listener could not restart after recording a hotkey."
-                        ]
-                    ),
-                    reason: "hotkey recorder"
-                )
-            }
-            guard let selected else { return }
-            if self.applyHotkeyChoice(selected) {
-                log("HotkeyListener: recorded hotkey → \(selected.name)")
-            }
-        }
-        hotkeyRecorder = recorder
-        recorder.present()
-    }
-
-    private func showHotkeyRecordError(_ message: String) {
-        showAppForModal()
-        let alert = NSAlert()
-        alert.alertStyle = .warning
-        alert.messageText = "Hotkey Not Changed"
-        alert.informativeText = message
-        alert.addButton(withTitle: "OK")
-        alert.runModal()
-    }
-
-    @objc private func selectTriggerMode(_ sender: NSMenuItem) {
-        guard let raw = sender.representedObject as? String,
-              let m = TriggerMode(rawValue: raw) else { return }
-        settings.triggerMode = m
-        hotkey.setTriggerMode(m)
-        rebuildMenu()
-    }
-
-    @objc private func selectPasteSuffix(_ sender: NSMenuItem) {
-        guard let raw = sender.representedObject as? String,
-              let suffix = PasteSuffix(rawValue: raw) else { return }
-        settings.pasteSuffix = suffix
-        rebuildMenu()
-    }
-
-    @objc private func selectDictationLanguage(_ sender: NSMenuItem) {
-        guard let raw = sender.representedObject as? String,
-              let lang = DictationLanguage(rawValue: raw) else { return }
-        settings.dictationLanguage = lang
-        rebuildMenu()
-    }
-
-    @objc private func selectRecentTranscriptLimit(_ sender: NSMenuItem) {
-        guard let raw = sender.representedObject as? String,
-              let limit = RecentTranscriptLimit(rawValue: raw) else { return }
-        settings.recentTranscriptLimit = limit
-        applyRecentTranscriptLimit()
-        rebuildMenu()
-    }
-
-    @objc private func toggleRecordingWaveform(_ sender: NSMenuItem) {
-        settings.showRecordingWaveform.toggle()
-        sender.state = settings.showRecordingWaveform ? .on : .off
-        if settings.showRecordingWaveform, isRecording {
-            showRecordingHUD(mode: .recording, level: recordingVisualLevel)
-        } else {
-            hideRecordingHUD()
-        }
-    }
-
-    @objc private func toggleMute(_ sender: NSMenuItem) {
-        settings.muteWhileRecording.toggle()
-        sender.state = settings.muteWhileRecording ? .on : .off
-    }
-
-    @objc private func toggleRemoveFillerWords(_ sender: NSMenuItem) {
-        settings.removeFillerWords.toggle()
-        sender.state = settings.removeFillerWords ? .on : .off
-    }
-
-    @objc private func toggleFeedbackSounds(_ sender: NSMenuItem) {
-        settings.playFeedbackSounds.toggle()
-        sender.state = settings.playFeedbackSounds ? .on : .off
-    }
-
-    @objc private func toggleDock(_ sender: NSMenuItem) {
-        settings.showInDock.toggle()
-        sender.state = settings.showInDock ? .on : .off
-        refreshActivationPolicy()
-    }
-
-    @objc private func toggleLaunchAtLogin(_ sender: NSMenuItem) {
-        do {
-            switch SMAppService.mainApp.status {
-            case .enabled, .requiresApproval:
-                try SMAppService.mainApp.unregister()
-                log("launch at login disabled")
-            default:
-                try SMAppService.mainApp.register()
-                log("launch at login enabled")
-            }
-        } catch {
-            showLaunchAtLoginError(error)
-        }
-        rebuildMenu()
-    }
-
-    private func ensureLaunchAtLoginEnabled() {
-        switch SMAppService.mainApp.status {
-        case .enabled:
-            return
-        case .requiresApproval:
-            log("launch at login requires user approval")
-        default:
-            do {
-                try SMAppService.mainApp.register()
-                log("launch at login auto-enabled")
-            } catch {
-                log("launch at login auto-enable failed: \(error.localizedDescription)")
-            }
-        }
-    }
-
-    private func showLaunchAtLoginError(_ error: Error) {
-        showAppForModal()
-        let alert = NSAlert()
-        alert.alertStyle = .warning
-        alert.messageText = "Launch at Login couldn't be changed"
-        alert.informativeText = "\(error)"
-        alert.addButton(withTitle: "OK")
-        alert.runModal()
-    }
-
     // MARK: - Updates (Sparkle)
-
-    @objc private func toggleCheckForUpdates(_ sender: NSMenuItem) {
-        let updater = updaterController.updater
-        updater.automaticallyChecksForUpdates.toggle()
-        sender.state = updater.automaticallyChecksForUpdates ? .on : .off
-        log("automatic update checks \(updater.automaticallyChecksForUpdates ? "enabled" : "disabled")")
-    }
 
     @objc private func checkForUpdatesClicked(_ sender: Any?) {
         guard !isTerminating else { return }
@@ -6941,97 +5452,135 @@ final class ShepotApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         log("automatic update checks \(enabled ? "enabled" : "disabled") from the control panel")
     }
 
-    @objc private func resetSpeechModelCacheClicked(_ sender: NSMenuItem) {
-        guard !settings.speechModelProfile.isExperimental else { return }
-        guard !isRecording,
-              !isBusy,
-              startupTask == nil,
-              !isResettingSpeechModelCache,
-              !isSwitchingSpeechModel,
-              !isTerminating else { return }
-
-        showAppForModal()
-        let alert = NSAlert()
-        alert.alertStyle = .warning
-        alert.messageText = "Reset Speech Model Cache?"
-        let profile = settings.speechModelProfile
-        alert.informativeText = profile.cacheResetDetail
-        alert.addButton(withTitle: "Reset")
-        alert.addButton(withTitle: "Cancel")
-        guard alert.runModal() == .alertFirstButtonReturn else { return }
-
-        isResettingSpeechModelCache = true
-        prepareForStartupAttempt()
-        startupStatusTitle = "Resetting speech model cache…"
-        log("ASR: \(profile.shortName) cache reset started")
-        rebuildMenu()
-
-        Task { @MainActor in
-            await asr.unload()
-            let cacheDir = speechModelCacheDirectory(for: profile)
-            do {
-                let didRemoveCache = try await removeSpeechModelCacheDirectory(cacheDir)
-                if didRemoveCache {
-                    log("ASR: removed \(profile.shortName) cache \(privacySafeLogPath(cacheDir))")
-                } else {
-                    log("ASR: \(profile.shortName) cache reset requested; cache was already absent")
-                }
-                isResettingSpeechModelCache = false
-                startStartup(reason: "speech model cache reset")
-            } catch {
-                isResettingSpeechModelCache = false
-                log("ASR: speech model cache reset failed: \(error)")
-                showSpeechModelCacheResetError(error)
-                startStartup(reason: "speech model cache reset recovery")
-            }
-        }
-    }
-
-    private func showSpeechModelCacheResetError(_ error: Error) {
-        showAppForModal()
-        let alert = NSAlert()
-        alert.alertStyle = .warning
-        alert.messageText = "Speech model cache couldn't be reset"
-        alert.informativeText = "\(error)"
-        alert.addButton(withTitle: "OK")
-        alert.runModal()
-    }
-
     // MARK: - About dialog
 
-    @objc private func showAboutClicked(_ sender: NSMenuItem) {
-        showAppForModal()
-        let alert = NSAlert()
-        alert.messageText = "Shepot \(currentBundleVersion())"
-        alert.informativeText = """
-            Lightweight push-to-talk dictation for Apple Silicon Macs.
+}
 
-            Hotkey:  \(hotkey.hotkey.name)
-            Mode:    \(TRIGGER_DISPLAY[settings.triggerMode] ?? settings.triggerMode.rawValue)
-            Model:   \(settings.speechModelProfile.aboutModelText)
+// MARK: - Status menu
+//
+// The menu bar item's menu: what the service is doing, the two everyday
+// actions, settings, updates and quitting. Everything else lives in the
+// settings window.
 
-            Local-only dictation. No cloud transcription, no telemetry.
-            Network: model download, optional update check and install.
-            Permissions: microphone audio, paste-at-cursor, push-to-talk hotkey.
-
-            Open source, based on Parakey by Richard Courtman.
-            github.com/kuziukov/shepot · MIT licensed
-            """
-        // Use our app icon instead of NSAlert's default exclamation
-        // mark. .icns lives in Contents/Resources/Shepot.icns;
-        // NSImage(named:) on Bundle.main resolves it by filename
-        // sans extension.
-        if let icon = NSImage(named: "Shepot") {
-            alert.icon = icon
+extension ShepotApp: NSMenuDelegate {
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        menu.removeAllItems()
+        let t = { (russian: String, english: String) in
+            localizedText(russian, english, language: self.settings.interfaceLanguage)
         }
-        alert.addButton(withTitle: "OK")
-        alert.addButton(withTitle: "View on GitHub")
-        if alert.runModal() == .alertSecondButtonReturn {
-            NSWorkspace.shared.open(GITHUB_REPOSITORY_PAGE)
+
+        let state = agentStateStatusDetail().status
+        let title: String
+        let detail: String?
+        switch state {
+        case "recording":
+            title = t("Идёт запись…", "Recording…")
+            detail = nil
+        case "transcribing":
+            title = t("Распознаю…", "Transcribing…")
+            detail = nil
+        case "ready":
+            title = t("Shepot работает", "Shepot is running")
+            let shortcut = localizedHotkeyName(hotkey.hotkey, language: settings.interfaceLanguage)
+            detail = settings.triggerMode == .hold
+                ? t("Удерживайте \(shortcut), чтобы диктовать", "Hold \(shortcut) to dictate")
+                : t("Нажмите \(shortcut), чтобы диктовать", "Press \(shortcut) to dictate")
+        case "needs_permissions":
+            title = t("Нужны разрешения macOS", "macOS permissions needed")
+            detail = nil
+        case "error":
+            title = t("Служба не запустилась", "The service did not start")
+            detail = nil
+        default:
+            title = t("Запускается…", "Starting…")
+            detail = nil
         }
+        menu.addItem(withTitle: title, action: nil, keyEquivalent: "").isEnabled = false
+        if let detail {
+            menu.addItem(withTitle: detail, action: nil, keyEquivalent: "").isEnabled = false
+        }
+        if state == "needs_permissions" || state == "error" {
+            let fix = menu.addItem(withTitle: t("Открыть Shepot…", "Open Shepot…"),
+                                   action: #selector(openSettingsFromStatusMenu(_:)), keyEquivalent: "")
+            fix.target = self
+        }
+
+        menu.addItem(.separator())
+        let historyItem = menu.addItem(withTitle: t("Показать историю", "Show History"),
+                                       action: #selector(showHistoryFromStatusMenu(_:)), keyEquivalent: "")
+        historyItem.target = self
+        let copyLast = menu.addItem(withTitle: t("Скопировать последнюю транскрипцию", "Copy Last Transcription"),
+                                    action: #selector(copyLastTranscriptFromStatusMenu(_:)), keyEquivalent: "")
+        copyLast.target = self
+        copyLast.isEnabled = !history.isEmpty
+
+        menu.addItem(.separator())
+        let settingsItem = menu.addItem(withTitle: t("Настройки…", "Settings…"),
+                                        action: #selector(openSettingsFromStatusMenu(_:)), keyEquivalent: ",")
+        settingsItem.target = self
+        let updates = menu.addItem(withTitle: t("Проверить обновления…", "Check for Updates…"),
+                                   action: #selector(checkForUpdatesClicked(_:)), keyEquivalent: "")
+        updates.target = self
+        updates.isEnabled = updaterController.updater.canCheckForUpdates
+
+        menu.addItem(.separator())
+        let quit = menu.addItem(withTitle: t("Выйти из Shepot", "Quit Shepot"),
+                                action: #selector(quitFromStatusMenu(_:)), keyEquivalent: "q")
+        quit.target = self
     }
 
+    @objc private func openSettingsFromStatusMenu(_ sender: NSMenuItem) {
+        openControlPanelFromAgent()
+    }
+
+    @objc private func showHistoryFromStatusMenu(_ sender: NSMenuItem) {
+        showHistoryOverlay()
+    }
+
+    @objc private func copyLastTranscriptFromStatusMenu(_ sender: NSMenuItem) {
+        guard let last = history.first else { return }
+        copyHistoryText(last.text)
+    }
+
+    /// A plain exit would be relaunched by launchd (KeepAlive), so quitting
+    /// turns the service off until the user opens Shepot again.
+    @objc private func quitFromStatusMenu(_ sender: NSMenuItem) {
+        guard confirmStopDictation() else { return }
+        settings.agentEnabled = false
+        _ = settings.refreshFromDisk()
+        log("service stopped from the menu bar")
+        ShepotAgentService.unloadFromAgent()
+        NSApp.terminate(nil)
+    }
 }
+
+#if DEBUG
+extension ShepotApp {
+    static func testStatusMenu() throws {
+        _ = NSApplication.shared
+        let app = ShepotApp()
+        let menu = NSMenu()
+        app.menuNeedsUpdate(menu)
+        let actions = menu.items.compactMap(\.action)
+        let required: [Selector] = [#selector(showHistoryFromStatusMenu(_:)),
+                                    #selector(copyLastTranscriptFromStatusMenu(_:)),
+                                    #selector(openSettingsFromStatusMenu(_:)),
+                                    #selector(checkForUpdatesClicked(_:)),
+                                    #selector(quitFromStatusMenu(_:))]
+        guard required.allSatisfy(actions.contains),
+              menu.items.filter({ $0.action != nil }).allSatisfy({ $0.target === app }),
+              menu.items.first?.isEnabled == false,
+              menu.items.last?.action == #selector(quitFromStatusMenu(_:)) else {
+            throw localSpeechError("Status menu must show the state and reach every action")
+        }
+        app.menuNeedsUpdate(menu)
+        guard menu.items.count == actions.count + menu.items.filter({ $0.action == nil }).count,
+              menu.items.compactMap(\.action).count == actions.count else {
+            throw localSpeechError("Reopening the status menu must not duplicate items")
+        }
+    }
+}
+#endif
 
 extension ShepotApp: SPUStandardUserDriverDelegate {
     /// The agent has no Dock icon, so scheduled update alerts are shown

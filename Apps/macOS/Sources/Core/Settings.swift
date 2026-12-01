@@ -499,7 +499,11 @@ final class Settings: @unchecked Sendable {
     }
 
     var showInMenuBar: Bool {
-        get { defaults.bool(forKey: Self.keyShowInMenuBar) }
+        get {
+            // On by default: the icon is how a background utility shows it is running.
+            if defaults.object(forKey: Self.keyShowInMenuBar) == nil { return true }
+            return defaults.bool(forKey: Self.keyShowInMenuBar)
+        }
         set { defaults.set(newValue, forKey: Self.keyShowInMenuBar) }
     }
 
