@@ -42,6 +42,9 @@
 - `scripts/install-local.sh` builds Release into a temporary directory, signs
   with the stable local identity when available, replaces the single
   installed bundle, and relaunches Shepot quietly if it was running.
+- `scripts/release.sh` is the only way to publish a version (see
+  `docs/releasing.md`). Agents never run it without `--no-publish` unless the
+  publisher asks for that exact version: it uploads to Apple and GitHub.
 
 ## Updates
 

@@ -4,9 +4,10 @@
 
 **Нужен Mac с Apple Silicon (`M1` или новее) и macOS 14+.**
 
-1. Скачайте `Shepot.dmg` со страницы
+1. Скачайте `Shepot-<версия>.dmg` со страницы
    [GitHub Releases](https://github.com/kuziukov/shepot/releases/latest).
-   Приложение подписано Developer ID и нотаризовано Apple.
+   Приложение подписано Developer ID и нотаризовано Apple. Пока первый релиз
+   не опубликован, соберите Shepot из исходников (см. ниже).
 2. Перетащите Shepot в папку Applications и откройте его. Shepot добавит
    себя в «Объекты входа», и macOS покажет об этом уведомление; выключить
    автозапуск можно в окне Shepot, раздел «Основные».

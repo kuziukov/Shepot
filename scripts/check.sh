@@ -5,7 +5,7 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
 
-bash -n scripts/build-app.sh scripts/check.sh scripts/install-local.sh scripts/prepare-runtime-asset.sh scripts/self-test.sh
+bash -n scripts/build-app.sh scripts/check.sh scripts/install-local.sh scripts/prepare-runtime-asset.sh scripts/release.sh scripts/self-test.sh
 plutil -lint Shepot/Info.plist Shepot/Shepot.entitlements
 xmllint --noout appcast.xml
 

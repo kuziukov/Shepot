@@ -12,6 +12,8 @@ scripts/self-test.sh all
 ./scripts/build-app.sh ./dist/Shepot.app
 ```
 
-Release assets are immutable: publish a new version instead of replacing an
-existing archive. Every release is signed with Developer ID, notarized, and
-listed in `appcast.xml` with its Sparkle EdDSA signature.
+Releases are published only with `scripts/release.sh`; see
+[docs/releasing.md](docs/releasing.md). Release assets are immutable: publish a
+new version instead of replacing an existing archive. Every release is signed
+with Developer ID, notarized, and listed in `appcast.xml` with its Sparkle
+EdDSA signature.
