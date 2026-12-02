@@ -340,6 +340,8 @@ private struct ModelsPane: View {
                              "Parakeet is built in and runs on the Neural Engine. Other models download a verified runtime (about 280 MB) once, plus the model weights. Audio stays on your Mac."))
                     .foregroundStyle(.secondary)
             }
+
+            AICleanupSection(model: model)
         }
         .formStyle(.grouped)
         .confirmationDialog(model.t("Удалить модель?", "Delete the model?"),
@@ -482,8 +484,6 @@ private struct TextPane: View {
                              "Words the model consistently mishears are replaced after transcription."))
                     .foregroundStyle(.secondary)
             }
-
-            AICleanupSection(model: model)
         }
         .formStyle(.grouped)
     }
@@ -493,28 +493,50 @@ private struct AICleanupSection: View {
     @Bindable var model: ControlPanelModel
     @State private var baseURL = ""
     @State private var modelName = ""
+    @State private var replacingKey = false
 
     var body: some View {
         Section {
             Toggle(isOn: $model.aiCleanupEnabled) {
                 SettingLabel(title: model.t("Исправлять текст с помощью AI", "Clean up text with AI"),
-                             detail: model.hasAIKey ? nil : model.t("Сначала сохраните API-ключ.", "Save an API key first."))
+                             detail: model.hasAIKey ? nil : model.t("Вставьте API-ключ ниже и нажмите «Сохранить».",
+                                                                    "Paste an API key below and click Save."))
             }
             .disabled(!model.hasAIKey)
             TextField(model.t("Адрес сервера", "Endpoint"), text: $baseURL, prompt: Text(AICleanupSettings.defaultBaseURL))
                 .onSubmit(commit)
             TextField(model.t("Модель", "Model"), text: $modelName, prompt: Text(AICleanupSettings.defaultModel))
                 .onSubmit(commit)
+            // The value gets the whole row; its actions sit on their own row
+            // below so the masked key or the field is never squeezed.
+            let showsStoredKey = model.aiKeyHint != nil && !replacingKey
             LabeledContent(model.t("API-ключ", "API key")) {
-                HStack {
-                    SecureField(model.hasAIKey ? model.t("•••• сохранён", "•••• saved") : model.t("Ключ", "Key"),
-                                text: $model.pendingAIKey)
+                if showsStoredKey, let hint = model.aiKeyHint {
+                    Label(hint, systemImage: "checkmark.circle.fill")
+                        .monospaced()
+                        .foregroundStyle(.secondary)
+                        .help(model.t("Ключ сохранён в Связке ключей.", "The key is saved in the Keychain."))
+                } else {
+                    SecureField(model.t("Вставьте ключ", "Paste your key"), text: $model.pendingAIKey)
                         .labelsHidden()
-                        .onSubmit { model.saveAIKey() }
-                    Button(model.t("Сохранить", "Save")) { model.saveAIKey() }
-                        .disabled(model.pendingAIKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        .frame(minWidth: 220)
+                        .onSubmit(saveKey)
+                }
+            }
+            HStack {
+                Spacer()
+                if showsStoredKey {
+                    Button(model.t("Заменить", "Replace")) { replacingKey = true }
                     Button(model.t("Удалить", "Remove"), role: .destructive) { model.removeAIKey() }
-                        .disabled(!model.hasAIKey)
+                } else {
+                    if replacingKey {
+                        Button(model.t("Отмена", "Cancel")) {
+                            model.pendingAIKey = ""
+                            replacingKey = false
+                        }
+                    }
+                    Button(model.t("Сохранить", "Save"), action: saveKey)
+                        .disabled(model.pendingAIKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }
             HStack {
@@ -528,7 +550,7 @@ private struct AICleanupSection: View {
                 Link("console.groq.com", destination: URL(string: "https://console.groq.com/keys")!)
             }
         } header: {
-            Text(model.t("AI-чистка (необязательно)", "AI Cleanup (Optional)"))
+            Text(model.t("AI-исправление текста (необязательно)", "AI Text Cleanup (Optional)"))
         } footer: {
             Text(model.t("Готовый текст — не аудио — отправляется на указанный OpenAI-совместимый сервер. Бесплатные тарифы могут сохранять текст для обучения: проверьте политику провайдера. Ключ хранится только в Связке ключей.",
                          "The finished text, never audio, is sent to the OpenAI-compatible endpoint you set. Free tiers may retain text for training; check the provider’s policy. The key is stored only in the Keychain."))
@@ -538,7 +560,15 @@ private struct AICleanupSection: View {
             baseURL = model.aiCleanupBaseURL
             modelName = model.aiCleanupModel
         }
-        .onDisappear(perform: commit)
+        .onDisappear {
+            commit()
+            // A pasted but unsaved key would otherwise be lost silently.
+            saveKey()
+        }
+    }
+
+    private func saveKey() {
+        if model.saveAIKey() { replacingKey = false }
     }
 
     private func commit() {

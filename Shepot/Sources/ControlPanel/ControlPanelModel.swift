@@ -102,7 +102,9 @@ final class ControlPanelModel {
     private(set) var loginItemStatus: SMAppService.Status = .notRegistered
     private(set) var granted: [Permission: Bool] = [:]
     private(set) var inputDevices: [AudioInputDevice] = []
-    private(set) var hasAIKey = false
+    /// Masked stored key (`AIKeyStore.maskedHint`); nil when none is stored.
+    private(set) var aiKeyHint: String?
+    var hasAIKey: Bool { aiKeyHint != nil }
     private(set) var aiProbeRunning = false
     private(set) var exportingDiagnostics = false
     private(set) var recordingShortcut: ControlPanelShortcutKind?
@@ -150,8 +152,8 @@ final class ControlPanelModel {
         }
         let devices = availableAudioInputDevices()
         if devices != inputDevices { inputDevices = devices }
-        let key = AIKeyStore.read() != nil
-        if key != hasAIKey { hasAIKey = key }
+        let keyHint = AIKeyStore.read().map(AIKeyStore.maskedHint(for:))
+        if keyHint != aiKeyHint { aiKeyHint = keyHint }
     }
 
     private func settingsDidChange() {
@@ -707,16 +709,19 @@ final class ControlPanelModel {
         }
     }
 
-    func saveAIKey() {
+    @discardableResult
+    func saveAIKey() -> Bool {
         let key = pendingAIKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !key.isEmpty else { return }
+        guard !key.isEmpty else { return false }
         do {
             try AIKeyStore.write(key)
             pendingAIKey = ""
             refresh()
+            return true
         } catch {
             alert = PanelAlert(title: t("Не удалось сохранить ключ", "Couldn’t Save Key"),
                                message: error.localizedDescription)
+            return false
         }
     }
 
