@@ -14,6 +14,8 @@ import urllib.request
 ROOT = Path(__file__).resolve().parents[1]
 PYTHON_URL = "https://github.com/astral-sh/python-build-standalone/releases/download/20260901/cpython-3.11.16%2B20260901-aarch64-apple-darwin-install_only.tar.gz"
 PYTHON_SHA = "50424fa409e8ae84b82a3052522f64695b47dff2158b70bb7358e0ebd6c085c9"
+# Its own release tag, independent of app versions published by release.sh.
+RUNTIME_URL = "https://github.com/kuziukov/shepot/releases/download/runtime-1/Shepot-SpeechRuntime.tar.gz"
 GIGA = "https://github.com/salute-developers/GigaAM/archive/7447938d791c4f3e643386ee22c33777004293a5.zip"
 
 
@@ -47,7 +49,7 @@ def main():
         path = args.output / "speech-runtime.json"
         manifest = json.loads(path.read_text())
         manifest.update(sha256=digest(output), bytes=output.stat().st_size,
-                        url="https://github.com/kuziukov/shepot/releases/download/v0.2.48/Shepot-SpeechRuntime.tar.gz")
+                        url=RUNTIME_URL)
         path.write_text(json.dumps(manifest, indent=2) + "\n")
         print(json.dumps(manifest), flush=True)
         return
@@ -109,7 +111,7 @@ def main():
         pending.replace(output)
         manifest = dict(schema=1, sha256=digest(output), bytes=output.stat().st_size,
                         unpackedBytes=sum(p.stat().st_size for p in runtime.rglob("*") if p.is_file()),
-                        url="https://github.com/kuziukov/shepot/releases/download/v0.2.48/Shepot-SpeechRuntime.tar.gz",
+                        url=RUNTIME_URL,
                         minimumMacOS="14.0", architecture="arm64")
         (args.output / "speech-runtime.json").write_text(json.dumps(manifest, indent=2) + "\n")
         print(json.dumps(manifest), flush=True)

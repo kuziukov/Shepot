@@ -134,8 +134,9 @@ enum PackagedSpeechRuntime {
 #if DEBUG
 extension PackagedSpeechRuntime {
     static func testArchive() async throws {
-        let resources = LocalSpeechPaths.script.deletingLastPathComponent()
-            .deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("dist/speech-runtime")
+        let resources = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("dist/speech-runtime")
         let specification = try manifest(at: resources.appendingPathComponent("speech-runtime.json"))
         let archive = resources.appendingPathComponent("Shepot-SpeechRuntime.tar.gz")
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("packaged-runtime-test-\(UUID().uuidString)")
