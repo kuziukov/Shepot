@@ -6,8 +6,7 @@
 
 1. Скачайте `Shepot-<версия>.dmg` со страницы
    [GitHub Releases](https://github.com/kuziukov/shepot/releases/latest).
-   Приложение подписано Developer ID и нотаризовано Apple. Пока первый релиз
-   не опубликован, соберите Shepot из исходников (см. ниже).
+   Приложение подписано Developer ID и нотаризовано Apple.
 2. Перетащите Shepot в папку Applications и откройте его. Shepot добавит
    себя в «Объекты входа», и macOS покажет об этом уведомление; выключить
    автозапуск можно в окне Shepot, раздел «Основные».
