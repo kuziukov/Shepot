@@ -2942,10 +2942,17 @@ final class ShepotApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
                     var aiCleanupSeconds: Double?
                     if settings.aiCleanupEnabled, !cleaned.isEmpty {
                         let aiCleanupStartedAt = ProcessInfo.processInfo.systemUptime
+                        let protectedTerms = AICleanupService.protectedTerms(
+                            in: cleaned,
+                            corrections: settings.transcriptCorrections)
+                        if !protectedTerms.isEmpty {
+                            log("AI cleanup protected terms: \(protectedTerms.count)")
+                        }
                         do {
                             finalText = try await AICleanupService.clean(
                                 text: cleaned,
-                                language: settings.dictationLanguage)
+                                language: settings.dictationLanguage,
+                                protectedTerms: protectedTerms)
                         } catch {
                             log("AI cleanup failed, pasting raw transcript: \(error.localizedDescription)")
                             flashErrorFeedback()

@@ -34,6 +34,9 @@ enum AICleanupSettings {
     static let timeoutSeconds = 3.0
     static let maxResponseBytes = 256 * 1024
     static let maxModelsResponseBytes = 1024 * 1024
+    /// Bounds on the correction spellings protected in one request.
+    static let maxProtectedTerms = 20
+    static let maxProtectedTermLength = 200
 
 }
 
@@ -129,7 +132,9 @@ enum AICleanupService {
     /// One dictation round-trip: build the request, send it, and return the
     /// sanitized corrected text. Throws on any failure — the caller must
     /// fall back to the pre-AI transcript.
-    static func clean(text: String, language: DictationLanguage) async throws -> String {
+    static func clean(text: String,
+                      language: DictationLanguage,
+                      protectedTerms: [String] = []) async throws -> String {
         let settings = Settings.shared
         guard let apiKey = AIKeyStore.read(), !apiKey.isEmpty else {
             throw AICleanupError.noAPIKey
@@ -148,6 +153,7 @@ enum AICleanupService {
             withJSONObject: makeRequestBody(text: text,
                                             language: language,
                                             model: settings.aiCleanupModel,
+                                            protectedTerms: protectedTerms,
                                             useGroqExtensions: isGroqAPIBaseURL(base))
         )
 
@@ -224,13 +230,41 @@ enum AICleanupService {
         return components.url?.absoluteString
     }
 
+    /// Replacements from the user's corrections dictionary that occur in
+    /// `text`. They were inserted on purpose, so the model must not "fix"
+    /// them back. Only terms present in this text are sent: the prompt stays
+    /// small and the rest of the dictionary never leaves the Mac.
+    static func protectedTerms(in text: String,
+                               corrections: [TranscriptCorrection]) -> [String] {
+        var seen = Set<String>()
+        var terms: [String] = []
+        for correction in corrections {
+            let term = correction.replacement.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !term.isEmpty,
+                  term.count <= AICleanupSettings.maxProtectedTermLength,
+                  !term.contains(where: { $0.isNewline }),
+                  text.range(of: term, options: .caseInsensitive) != nil,
+                  seen.insert(term.lowercased()).inserted else { continue }
+            terms.append(term)
+            if terms.count == AICleanupSettings.maxProtectedTerms { break }
+        }
+        return terms
+    }
+
     static func makeRequestBody(text: String,
                                 language: DictationLanguage,
                                 model: String,
+                                protectedTerms: [String] = [],
                                 useGroqExtensions: Bool = false) -> [String: Any] {
         var system = systemPrompt
         if language != .auto {
             system += "\nThe text is in the language with ISO code \"\(language.rawValue)\"; keep the output in that language."
+        }
+        if !protectedTerms.isEmpty {
+            system += "\n\nThese spellings come from the speaker's own dictionary and are intentional. " +
+                "Keep each one exactly as written (spelling, capitalization, and alphabet), " +
+                "even if it looks unusual or misspelled:\n" +
+                protectedTerms.map { "- \($0)" }.joined(separator: "\n")
         }
         let estimatedInputTokens = max(1, text.count / 4)
         let outputTokenLimit = max(256, estimatedInputTokens * 2)
