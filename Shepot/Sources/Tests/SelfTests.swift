@@ -546,6 +546,47 @@ enum ShepotSelfTest {
                    equals: 256,
                    "AI cleanup should budget at least 256 output tokens")
 
+        try expect(messages?.first?["content"]?.contains("speaker's own dictionary"),
+                   equals: false,
+                   "AI cleanup prompt should not mention a dictionary when no terms are protected")
+
+        // Protected terms: correction replacements present in this text only.
+        let corrections = [
+            TranscriptCorrection(source: "шепот", replacement: "Shepot"),
+            TranscriptCorrection(source: "шёпот", replacement: "shepot"),
+            TranscriptCorrection(source: "гит хаб", replacement: "GitHub"),
+            TranscriptCorrection(source: "подпись", replacement: "С уважением,\nДмитрий"),
+            TranscriptCorrection(source: "пусто", replacement: "   "),
+        ]
+        try expect(AICleanupService.protectedTerms(in: "открой shepot и проверь GitHub",
+                                                   corrections: corrections),
+                   equals: ["Shepot", "GitHub"],
+                   "AI cleanup should protect replacements found in the text, case-insensitively and once")
+        try expect(AICleanupService.protectedTerms(in: "открой настройки", corrections: corrections),
+                   equals: [],
+                   "AI cleanup should not send dictionary terms absent from the text")
+        try expect(AICleanupService.protectedTerms(in: "С уважением,\nДмитрий", corrections: corrections),
+                   equals: [],
+                   "AI cleanup should skip multi-line replacements")
+        let manyCorrections = (0..<30).map {
+            TranscriptCorrection(source: "s\($0)", replacement: "Term\($0)x")
+        }
+        let manyText = (0..<30).map { "Term\($0)x" }.joined(separator: " ")
+        try expect(AICleanupService.protectedTerms(in: manyText, corrections: manyCorrections).count,
+                   equals: AICleanupSettings.maxProtectedTerms,
+                   "AI cleanup should cap the number of protected terms")
+        let protectedBody = AICleanupService.makeRequestBody(text: "открой Shepot",
+                                                             language: .russian,
+                                                             model: "m",
+                                                             protectedTerms: ["Shepot", "GitHub"])
+        let protectedSystem = (protectedBody["messages"] as? [[String: String]])?.first?["content"]
+        try expect(protectedSystem?.contains("exactly as written"),
+                   equals: true,
+                   "AI cleanup prompt should ask to keep protected terms verbatim")
+        try expect(protectedSystem?.hasSuffix("- Shepot\n- GitHub"),
+                   equals: true,
+                   "AI cleanup prompt should list each protected term")
+
         let gptOSSBody = AICleanupService.makeRequestBody(
             text: "hello world",
             language: .english,
