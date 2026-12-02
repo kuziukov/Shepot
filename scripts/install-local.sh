@@ -16,9 +16,11 @@ cleanup() {
 trap cleanup EXIT
 
 identity="${SHEPOT_SIGN_IDENTITY:-}"
+# Keep the installed identity: Apple Development for local builds, Developer ID
+# once a release from scripts/release.sh is installed.
 if [[ -z "$identity" && -d "$APP_PATH" ]]; then
     identity="$(codesign -dv --verbose=4 "$APP_PATH" 2>&1 \
-        | sed -n 's/^Authority=\(Apple Development:.*\)$/\1/p' \
+        | sed -En 's/^Authority=((Apple Development|Developer ID Application):.*)$/\1/p' \
         | head -n 1)"
 fi
 if [[ -z "$identity" ]]; then
