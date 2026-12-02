@@ -429,6 +429,15 @@ enum AIKeyStore {
         return key
     }
 
+    /// What the settings window shows for a stored key: bullets plus the
+    /// last four characters, enough to recognize the key without exposing it.
+    /// Short keys show bullets only.
+    static func maskedHint(for key: String) -> String {
+        let bullets = String(repeating: "•", count: 8)
+        guard key.count >= 12 else { return bullets }
+        return bullets + key.suffix(4)
+    }
+
     static func write(_ key: String) throws {
         let data = Data(key.utf8)
         var query = baseQuery

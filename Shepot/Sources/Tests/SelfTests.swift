@@ -499,6 +499,14 @@ enum ShepotSelfTest {
                    equals: "openai/gpt-oss-20b",
                    "AI cleanup should default to Groq's supported low-latency model")
 
+        // Stored-key hint: last four characters only, never the whole key.
+        try expect(AIKeyStore.maskedHint(for: "gsk_0123456789abcdWXYZ"),
+                   equals: "••••••••WXYZ",
+                   "AI key hint should show only the last four characters")
+        try expect(AIKeyStore.maskedHint(for: "short-key"),
+                   equals: "••••••••",
+                   "AI key hint should hide short keys entirely")
+
         // Request body: roles, prompt, temperature, and token budget.
         let body = AICleanupService.makeRequestBody(text: "hello world",
                                                     language: .russian,
